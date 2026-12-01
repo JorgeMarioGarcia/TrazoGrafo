@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from cuadricula import ajustar_a_cuadricula
 from etiquetas import CamposEtiqueta, EtiquetaGrafo
 
 
@@ -63,6 +64,8 @@ class Nodo(QGraphicsPathItem):
             arista.actualizar()
 
     def itemChange(self, cambio, valor):
+        if cambio == QGraphicsItem.GraphicsItemChange.ItemPositionChange and self.scene() is not None:
+            return ajustar_a_cuadricula(valor)
         if cambio == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
             self.actualizar_aristas()
         return super().itemChange(cambio, valor)

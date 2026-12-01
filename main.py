@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QGraphicsScene,
     QGraphicsSimpleTextItem,
-    QGraphicsView,
     QLabel,
     QMdiArea,
     QMdiSubWindow,
@@ -26,12 +25,13 @@ from shiboken6 import isValid
 from adornos import LineaLibre, PanelLinea, PanelTexto, TextoLibre
 from archivos_grafo import DocumentoGrafo, leer_grafo, restaurar_grafo
 from aristas import Arista, PanelAristas
+from cuadricula import VistaGrafo, ajustar_a_cuadricula
 from exportar_tikz import exportar_tikz
 from nodos import Nodo, PanelNodos
 
 
 NOMBRE_APLICACION = "TrazoGrafo"
-VERSION_APLICACION = "0.1.0"
+VERSION_APLICACION = "0.2.0"
 
 
 class EscenaGrafo(QGraphicsScene):
@@ -70,6 +70,9 @@ class EscenaGrafo(QGraphicsScene):
         return self.elegir_destino if self.origen is not None else self.instrucciones[self.modo]
 
     def agregar_nodo(self, posicion):
+        posicion = ajustar_a_cuadricula(posicion)
+        if self.nodo_en(posicion) is not None:
+            return
         nodo = Nodo(self.siguiente_numero)
         nodo.setPos(posicion)
         self.addItem(nodo)
@@ -401,10 +404,10 @@ class EditorGrafos(QObject):
         self.mostrar_documento(self.crear_vista(), f"Grafo {numero}")
 
     def crear_vista(self):
-        vista = QGraphicsView()
+        vista = VistaGrafo()
         vista.setObjectName("vistaGrafo")
         vista.setRenderHint(QPainter.RenderHint.Antialiasing)
-        vista.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        vista.setResizeAnchor(VistaGrafo.ViewportAnchor.AnchorViewCenter)
         escena = EscenaGrafo(vista)
         vista.setScene(escena)
         escena.mensaje.connect(self.mostrar_mensaje)

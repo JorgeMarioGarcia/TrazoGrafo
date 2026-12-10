@@ -11,6 +11,11 @@ TrazoGrafo is a visual editor for undirected and directed graphs. It runs on Lin
 - Work with several documents in one window and save projects as `.grafo` files.
 - Export figures to `.tex` or copy the TikZ code to the clipboard.
 
+<img width="1938" height="1053" alt="trazografo" src="https://github.com/user-attachments/assets/77d2ca0d-8d3f-442f-97dc-25ebd0fca60b" />
+
+
+
+
 ## Installation on Linux
 
 Run these commands from the project folder with Python 3.10 or later. If you are upgrading from a previous version, run the dependency installation command again.

@@ -5,6 +5,7 @@ from PySide6.QtGui import QBrush, QColor, QPainterPath, QPen
 from PySide6.QtWidgets import QCheckBox, QColorDialog, QFormLayout, QGraphicsItem, QPushButton, QSpinBox, QWidget
 
 from etiquetas import CamposEtiqueta, EtiquetaGrafo
+from historial import registrar_edicion
 from trazos import CamposTrazo, Trazo, mostrar_color, punta_flecha
 
 
@@ -17,7 +18,7 @@ class TextoLibre(EtiquetaGrafo):
         )
         self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
         self.setZValue(1)
-        self.cambiar("Texto", "texto")
+        self.cambiar("Text", "texto")
         self.setPos(centro - self.boundingRect().center())
 
     @property
@@ -139,7 +140,7 @@ class PanelTexto(QWidget):
         self.tamano = QSpinBox()
         self.tamano.setRange(6, 72)
         self.color = QPushButton()
-        formulario.addRow("Tama\u00f1o (pt)", self.tamano)
+        formulario.addRow("Size (pt)", self.tamano)
         formulario.addRow("Color", self.color)
         self.tamano.valueChanged.connect(self.editar_tamano)
         self.color.clicked.connect(self.elegir_color)
@@ -155,14 +156,16 @@ class PanelTexto(QWidget):
     def editar_tamano(self, puntos):
         if self.texto is not None:
             self.texto.cambiar_fuente(puntos)
+            registrar_edicion(self.texto, "Resize text")
 
     def elegir_color(self):
         if self.texto is None:
             return
-        color = QColorDialog.getColor(self.texto.brush().color(), self, "Color del texto")
+        color = QColorDialog.getColor(self.texto.brush().color(), self, "Text color")
         if color.isValid():
             self.texto.cambiar_color(color)
             mostrar_color(self.color, color)
+            registrar_edicion(self.texto, "Change text color")
 
 
 class PanelLinea(QWidget):
@@ -170,8 +173,8 @@ class PanelLinea(QWidget):
         super().__init__()
         self.linea = None
         formulario = QFormLayout(self)
-        self.flecha = QCheckBox("Punta al final")
-        formulario.addRow("Flecha", self.flecha)
+        self.flecha = QCheckBox("Arrowhead at end")
+        formulario.addRow("Arrow", self.flecha)
         self.campos_trazo = CamposTrazo(formulario)
         self.flecha.toggled.connect(self.editar_flecha)
 
@@ -185,3 +188,4 @@ class PanelLinea(QWidget):
     def editar_flecha(self, activa):
         if self.linea is not None:
             self.linea.cambiar_flecha(activa)
+            registrar_edicion(self.linea, "Change arrowhead")

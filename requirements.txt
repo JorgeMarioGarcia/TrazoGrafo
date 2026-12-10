@@ -1,3 +1,7 @@
 PySide6
 matplotlib
 numpy
+defusedxml
+openpyxl
+xlrd
+networkx>=3.2

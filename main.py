@@ -2,51 +2,81 @@ import sys
 from itertools import count
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QPointF, QRectF, QSize, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QFile, QIODevice, QLineF, QObject, QPointF, QRectF, QSize, Qt, Signal, Slot
 from PySide6.QtGui import (
-    QActionGroup, QIcon, QKeySequence, QPainter, QPen, QPixmap, QPolygonF, QShortcut, QTransform,
+    QActionGroup, QColor, QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QShortcut,
+    QUndoGroup,
 )
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
     QFileDialog,
+    QGraphicsItem,
     QGraphicsScene,
     QGraphicsSimpleTextItem,
     QLabel,
     QMdiArea,
     QMdiSubWindow,
     QMessageBox,
+    QScrollArea,
     QStackedWidget,
     QStyle,
 )
 from shiboken6 import isValid
 
 from adornos import LineaLibre, PanelLinea, PanelTexto, TextoLibre
-from archivos_grafo import DocumentoGrafo, leer_grafo, restaurar_grafo
+from archivos_grafo import (
+    DocumentoGrafo, aplicar_organizacion, capturar_elemento, capturar_grafo, cargar_adorno, cargar_nodo, leer_grafo,
+    restaurar_grafo,
+)
 from aristas import Arista, PanelAristas
-from cuadricula import VistaGrafo, ajustar_a_cuadricula
-from exportar_tikz import exportar_tikz
+from cuadricula import PASO_CUADRICULA, VistaGrafo, ajustar_a_cuadricula
+from exportar_tikz import exportar_tikz, generar_tikz, mostrar_tikz
+from formas import (
+    COLOR_CONTORNO, LADO_MINIMO_RECTANGULO, Arco, Elipse, FiguraEditable, FormaLibre, PanelForma,
+    Poligono, Rectangulo, barrido_arco, camino_arco, camino_poligonal, simplificar_puntos,
+)
+from historial import HistorialGrafo
+from idioma import Preferencias, tr
+from recuperacion import Recuperacion
+from herramientas import Herramientas
+from panel_grafo import PanelGrafo
 from nodos import Nodo, PanelNodos
+from organizacion import seleccionar_grupos, siguiente_grupo
 
 
 NOMBRE_APLICACION = "TrazoGrafo"
-VERSION_APLICACION = "0.2.0"
+VERSION_APLICACION = "0.15.0"
+ADORNOS = (LineaLibre, TextoLibre, FiguraEditable)
+TIPOS_COPIABLES = (Nodo, *ADORNOS)
+MODOS_FIGURA_ARRASTRADA = ("circulo", "elipse", "rectangulo")
+MODOS_POLIGONO = ("poligono_abierto", "poligono_cerrado")
+INSTRUCCION_POLIGONO = "Click to place each vertex. Press Enter or double-click to finish."
 
 
 class EscenaGrafo(QGraphicsScene):
     mensaje = Signal(str)
     trazado_cambiado = Signal()
-    elegir_destino = "Elige el destino o repite el nodo para crear un lazo."
-    elegir_fin_linea = "Haz clic en el punto final del trazo."
+    elegir_destino = "Select the target node, or select the same node again to create a loop."
+    elegir_fin_linea = "Click to place the end point."
+    elegir_inicio_arco = "Click the start of the arc to set its radius."
+    elegir_fin_arco = "Click the end of the arc. Use Pie sector in Shape Properties to close it."
 
     instrucciones = {
-        "seleccionar": "Arrastra los elementos para ajustarlos. Doble clic para crear un nodo.",
-        "nodo": "Haz clic en un espacio vacio para crear un nodo.",
-        "arista": "Haz clic en dos nodos para conectarlos o dos veces en uno para crear un lazo.",
-        "texto": "Haz clic donde quieras colocar el texto.",
-        "linea": "Haz clic en el punto inicial de la recta.",
-        "flecha": "Haz clic en el punto inicial de la flecha.",
+        "seleccionar": "Drag over an empty area to select items. Double-click to create a node.",
+        "nodo": "Click on an empty area to create a node.",
+        "arista": "Click two nodes to connect them, or click one node twice to create a loop.",
+        "texto": "Click where you want to place the text.",
+        "linea": "Click to place the start of the line.",
+        "flecha": "Click to place the start of the arrow.",
+        "forma": "Drag to draw. Finish near the start to close the shape.",
+        "circulo": "Drag to draw a circle.",
+        "elipse": "Drag between opposite corners of the ellipse's bounding box.",
+        "rectangulo": "Drag between opposite corners to draw a rectangle.",
+        "arco": "Click to place the center of the arc.",
+        "poligono_abierto": INSTRUCCION_POLIGONO,
+        "poligono_cerrado": INSTRUCCION_POLIGONO,
     }
 
     def __init__(self, parent=None):
@@ -55,16 +85,40 @@ class EscenaGrafo(QGraphicsScene):
         self.modo = "seleccionar"
         self.origen = None
         self.inicio_linea = None
+        self.borrador_forma = None
+        self.vertices_borrador = []
+        self.inicio_arco_borrador = None
+        self.arrastre_seleccion = None
+        self.edicion_arrastrada = False
         self.aristas_por_par = {}
+        self.seleccion_grupos = {}
+        self.selectionChanged.connect(self.actualizar_grupos)
+        self.historial = HistorialGrafo(self, capturar_grafo, restaurar_grafo)
+
+    @Slot()
+    def actualizar_grupos(self):
+        if isValid(self):
+            seleccionar_grupos(self)
 
     def cambiar_modo(self, modo):
         self.modo = modo
         self.origen = None
         self.inicio_linea = None
+        self.arrastre_seleccion = None
+        self.edicion_arrastrada = False
+        self.vertices_borrador.clear()
+        self.inicio_arco_borrador = None
+        for vista in self.views():
+            vista.habilitar_recuadro(modo == "seleccionar")
+        if self.borrador_forma is not None:
+            self.removeItem(self.borrador_forma)
+            self.borrador_forma = None
         self.clearSelection()
         self.mensaje.emit(self.instrucciones[modo])
 
     def instruccion_actual(self):
+        if self.modo == "arco" and self.borrador_forma is not None:
+            return self.elegir_inicio_arco if self.inicio_arco_borrador is None else self.elegir_fin_arco
         if self.inicio_linea is not None:
             return self.elegir_fin_linea
         return self.elegir_destino if self.origen is not None else self.instrucciones[self.modo]
@@ -77,6 +131,7 @@ class EscenaGrafo(QGraphicsScene):
         nodo.setPos(posicion)
         self.addItem(nodo)
         self.siguiente_numero += 1
+        self.historial.registrar("Add node")
 
     def conectar(self, nodo):
         if nodo is None:
@@ -92,6 +147,8 @@ class EscenaGrafo(QGraphicsScene):
         origen, destino = sorted((self.origen, nodo), key=lambda item: item.numero)
         self.insertar_arista(origen, destino, invertida=self.origen is not origen)
         self.cambiar_modo("arista")
+        nombre = "loop" if origen is destino else "edge"
+        self.historial.registrar(f"Add {nombre}")
 
     def insertar_arista(self, origen, destino, invertida=False):
         clave = (origen.numero, destino.numero)
@@ -109,6 +166,7 @@ class EscenaGrafo(QGraphicsScene):
         self.addItem(texto)
         self.cambiar_modo("seleccionar")
         texto.setSelected(True)
+        self.historial.registrar("Add text")
 
     def marcar_linea(self, posicion):
         if self.inicio_linea is None:
@@ -118,6 +176,133 @@ class EscenaGrafo(QGraphicsScene):
             self.addItem(LineaLibre(self.inicio_linea, posicion, self.modo == "flecha"))
             self.inicio_linea = None
             self.mensaje.emit(self.instrucciones[self.modo])
+            self.historial.registrar("Add stroke")
+
+    def iniciar_forma(self, posicion):
+        lapiz = QPen(QColor(COLOR_CONTORNO), 2)
+        lapiz.setCapStyle(Qt.PenCapStyle.RoundCap)
+        self.borrador_forma = self.addPath(QPainterPath(), lapiz)
+        self.borrador_forma.setPos(posicion)
+        self.borrador_forma.setZValue(2)
+        self.borrador_forma.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def terminar_forma(self, posicion):
+        borrador = self.borrador_forma
+        camino = borrador.path()
+        camino.lineTo(borrador.mapFromScene(posicion))
+        puntos = []
+        for indice in range(camino.elementCount()):
+            elemento = camino.elementAt(indice)
+            puntos.append(QPointF(elemento.x, elemento.y))
+        if len(puntos) < 2:
+            self.cambiar_modo("forma")
+            return
+
+        cerrada = len(puntos) >= 4 and QLineF(puntos[0], puntos[-1]).length() <= 14
+        anclas = simplificar_puntos(puntos[:-1] if cerrada else puntos)
+        if cerrada and len(anclas) < 3:
+            cerrada = False
+            anclas = simplificar_puntos(puntos)
+
+        self.agregar_figura(FormaLibre(anclas, cerrada), borrador.pos())
+
+    def agregar_figura(self, forma, posicion):
+        forma.setPos(posicion)
+        self.cambiar_modo("seleccionar")
+        self.addItem(forma)
+        forma.setSelected(True)
+        self.historial.registrar("Add shape")
+
+    def marco_figura(self, posicion):
+        if self.modo == "circulo":
+            lado = max(abs(posicion.x()), abs(posicion.y()))
+            posicion = QPointF(-lado if posicion.x() < 0 else lado, -lado if posicion.y() < 0 else lado)
+        return QRectF(QPointF(), posicion).normalized()
+
+    def terminar_figura_arrastrada(self, posicion):
+        borrador = self.borrador_forma
+        marco = self.marco_figura(borrador.mapFromScene(posicion))
+        minimo = LADO_MINIMO_RECTANGULO if self.modo == "rectangulo" else 4
+        if min(marco.width(), marco.height()) < minimo:
+            self.cambiar_modo(self.modo)
+            return
+        if self.modo == "rectangulo":
+            figura = Rectangulo(marco.width(), marco.height())
+        else:
+            figura = Elipse(marco.width() / 2, marco.height() / 2, self.modo == "circulo")
+        self.agregar_figura(figura, borrador.mapToScene(marco.center()))
+
+    def agregar_vertice_borrador(self, posicion):
+        if self.borrador_forma is None:
+            self.iniciar_forma(posicion)
+        borrador = self.borrador_forma
+        punto = borrador.mapFromScene(posicion)
+        vertices = self.vertices_borrador
+        if not vertices or QLineF(vertices[-1], punto).length() >= 2:
+            vertices.append(punto)
+        borrador.setPath(camino_poligonal(vertices))
+
+    def marcar_arco(self, posicion):
+        borrador = self.borrador_forma
+        if borrador is None:
+            self.iniciar_forma(posicion)
+            self.mensaje.emit(self.elegir_inicio_arco)
+            return
+        radial = QLineF(QPointF(), borrador.mapFromScene(posicion))
+        if radial.length() < 2:
+            return
+        if self.inicio_arco_borrador is None:
+            self.inicio_arco_borrador = radial.length(), radial.angle()
+            self.mensaje.emit(self.elegir_fin_arco)
+        else:
+            radio, inicio = self.inicio_arco_borrador
+            self.agregar_figura(Arco(radio, inicio, barrido_arco(inicio, radial.angle())), borrador.pos())
+
+    @Slot()
+    def terminar_poligono(self):
+        if self.modo not in MODOS_POLIGONO:
+            return
+        cerrada = self.modo == "poligono_cerrado"
+        vertices = self.vertices_borrador
+        if len(vertices) < (3 if cerrada else 2):
+            self.mensaje.emit(
+                ("Add at least three vertices. " if cerrada else "Add at least two vertices. ")
+                + INSTRUCCION_POLIGONO
+            )
+            return
+        self.agregar_figura(Poligono(vertices, cerrada), self.borrador_forma.pos())
+
+    @Slot()
+    def cancelar_figura(self):
+        if self.borrador_forma is not None:
+            self.cambiar_modo("seleccionar")
+
+    def pegar_elementos(self, elementos, desplazamiento):
+        copias = []
+        numero = self.siguiente_numero
+        inicio_grupos = siguiente_grupo(self)
+        grupos = {}
+        for registro in elementos:
+            registro = registro.copy()
+            if "grupo" in registro:
+                registro["grupo"] = grupos.setdefault(registro["grupo"], inicio_grupos + len(grupos))
+            if registro["tipo"] == "nodo":
+                copia = cargar_nodo({**registro, "numero": numero})
+                copia.setPos(ajustar_a_cuadricula(copia.pos() + desplazamiento))
+                numero += 1
+            else:
+                copia = cargar_adorno(registro)
+                copia.setPos(copia.pos() + desplazamiento)
+            aplicar_organizacion(copia, registro)
+            copias.append(copia)
+
+        self.cambiar_modo("seleccionar")
+        self.siguiente_numero = numero
+        for copia in copias:
+            self.addItem(copia)
+            copia.setSelected(True)
+        self.historial.registrar("Paste items")
+        return copias
 
     @Slot()
     def borrar_seleccion(self):
@@ -127,7 +312,7 @@ class EscenaGrafo(QGraphicsScene):
         seleccion = self.selectedItems()
         nodos = [item for item in seleccion if isinstance(item, Nodo)]
         aristas = {item for item in seleccion if isinstance(item, Arista)}
-        adornos = [item for item in seleccion if isinstance(item, (LineaLibre, TextoLibre))]
+        adornos = [item for item in seleccion if isinstance(item, ADORNOS)]
         for nodo in nodos:
             aristas.update(nodo.aristas)
         if not nodos and not aristas and not adornos:
@@ -153,24 +338,167 @@ class EscenaGrafo(QGraphicsScene):
 
         for item in nodos + adornos:
             self.removeItem(item)
-        self.mensaje.emit("Selecci\u00f3n borrada.")
+        self.mensaje.emit("Selection deleted.")
+        self.historial.registrar("Delete items")
 
     def mousePressEvent(self, evento):
-        if self.modo == "seleccionar" or evento.button() != Qt.MouseButton.LeftButton:
+        if evento.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(evento)
+            return
+        self.edicion_arrastrada = False
+        if self.modo == "seleccionar":
+            if evento.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                self.arrastre_seleccion = None
+                evento.ignore()
+            else:
+                super().mousePressEvent(evento)
+                self.preparar_arrastre_seleccion(evento)
             return
 
         posicion = evento.scenePos()
         if self.modo == "nodo":
-            if self.itemAt(posicion, QTransform()) is None:
+            if self.lugar_para_nodo(posicion):
                 self.agregar_nodo(posicion)
         elif self.modo == "arista":
             self.conectar(self.nodo_en(posicion))
         elif self.modo == "texto":
             self.agregar_texto(posicion)
+        elif self.modo == "forma" or self.modo in MODOS_FIGURA_ARRASTRADA:
+            self.iniciar_forma(posicion)
+        elif self.modo in MODOS_POLIGONO:
+            self.agregar_vertice_borrador(posicion)
+        elif self.modo == "arco":
+            self.marcar_arco(posicion)
         else:
             self.marcar_linea(posicion)
 
+        evento.accept()
+
+    def preparar_arrastre_seleccion(self, evento):
+        self.arrastre_seleccion = None
+        pulsado = self.mouseGrabberItem()
+        seleccion = self.selectedItems()
+        if (
+            len(seleccion) < 2
+            or pulsado not in seleccion
+            or evento.modifiers() & Qt.KeyboardModifier.ControlModifier
+        ):
+            return
+
+        movibles = [
+            (item, item.pos())
+            for item in seleccion
+            if item.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+        ]
+        if movibles:
+            hay_nodos = any(isinstance(item, Nodo) for item, _ in movibles)
+            self.arrastre_seleccion = (evento.scenePos(), movibles, hay_nodos)
+
+    def mover_seleccion(self, posicion):
+        inicio, movibles, hay_nodos = self.arrastre_seleccion
+        desplazamiento = posicion - inicio
+        if hay_nodos:
+            # Ajusta el desplazamiento compartido para conservar la geometria del grupo.
+            desplazamiento = ajustar_a_cuadricula(desplazamiento)
+        for item, origen in movibles:
+            if isinstance(item, Nodo):
+                item.mover_con_grupo(origen + desplazamiento)
+            else:
+                item.setPos(origen + desplazamiento)
+
+    def ordenar_nodos(self, eje, distribuir):
+        if self.modo != "seleccionar":
+            return
+        nodos = [item for item in self.selectedItems() if isinstance(item, Nodo)]
+        minimo = 3 if distribuir else 2
+        if len(nodos) < minimo:
+            return
+
+        coordenada = QPointF.x if eje == "x" else QPointF.y
+        otra_coordenada = QPointF.y if eje == "x" else QPointF.x
+        nodos.sort(key=lambda nodo: (coordenada(nodo.pos()), otra_coordenada(nodo.pos()), nodo.numero))
+        inicial = coordenada(nodos[0].pos())
+        final = coordenada(nodos[-1].pos())
+        if inicial == final:
+            return
+
+        if distribuir:
+            intervalos = len(nodos) - 1
+            cambios = [
+                (nodo, inicial + (final - inicial) * (indice / intervalos))
+                for indice, nodo in enumerate(nodos[1:-1], 1)
+            ]
+        else:
+            centro = inicial / 2 + final / 2
+            cambios = [(nodo, centro) for nodo in nodos]
+
+        for nodo, valor in cambios:
+            posicion = nodo.pos()
+            if eje == "x":
+                posicion.setX(valor)
+            else:
+                posicion.setY(valor)
+            if posicion != nodo.pos():
+                # Las posiciones de esta operacion pueden quedar entre cruces de la cuadricula.
+                nodo.mover_con_grupo(posicion)
+
+        descripcion = "Distribute nodes" if distribuir else "Align nodes"
+        self.historial.registrar(descripcion)
+
+    def mouseMoveEvent(self, evento):
+        if self.modo == "seleccionar" and self.mouseGrabberItem() is not None:
+            self.edicion_arrastrada = True
+        if self.arrastre_seleccion is not None:
+            self.mover_seleccion(evento.scenePos())
+            evento.accept()
+            return
+
+        if self.borrador_forma is None:
+            super().mouseMoveEvent(evento)
+            return
+
+        borrador = self.borrador_forma
+        posicion = borrador.mapFromScene(evento.scenePos())
+        if self.modo in MODOS_FIGURA_ARRASTRADA:
+            camino = QPainterPath()
+            marco = self.marco_figura(posicion)
+            if self.modo == "rectangulo":
+                camino.addRect(marco)
+            else:
+                camino.addEllipse(marco)
+            borrador.setPath(camino)
+        elif self.modo in MODOS_POLIGONO:
+            puntos = [*self.vertices_borrador, posicion]
+            borrador.setPath(camino_poligonal(puntos, self.modo == "poligono_cerrado"))
+        elif self.modo == "arco":
+            radial = QLineF(QPointF(), posicion)
+            if self.inicio_arco_borrador is None:
+                camino = QPainterPath(radial.p1())
+                camino.lineTo(radial.p2())
+                borrador.setPath(camino)
+            elif radial.length() >= 2:
+                radio, inicio = self.inicio_arco_borrador
+                borrador.setPath(camino_arco(radio, inicio, barrido_arco(inicio, radial.angle())))
+        else:
+            camino = borrador.path()
+            if QLineF(camino.currentPosition(), posicion).length() >= 3:
+                camino.lineTo(posicion)
+                borrador.setPath(camino)
+        evento.accept()
+
+    def mouseReleaseEvent(self, evento):
+        if evento.button() == Qt.MouseButton.LeftButton:
+            self.arrastre_seleccion = None
+        if self.borrador_forma is None or evento.button() != Qt.MouseButton.LeftButton:
+            super().mouseReleaseEvent(evento)
+            if evento.button() == Qt.MouseButton.LeftButton and self.edicion_arrastrada:
+                self.edicion_arrastrada = False
+                self.historial.registrar("Drag items")
+            return
+        if self.modo in MODOS_FIGURA_ARRASTRADA:
+            self.terminar_figura_arrastrada(evento.scenePos())
+        elif self.modo == "forma":
+            self.terminar_forma(evento.scenePos())
         evento.accept()
 
     def nodo_en(self, posicion):
@@ -181,7 +509,15 @@ class EscenaGrafo(QGraphicsScene):
                 return elemento
         return None
 
+    def lugar_para_nodo(self, posicion):
+        return all(isinstance(item, FiguraEditable) for item in self.items(posicion))
+
     def mouseDoubleClickEvent(self, evento):
+        if self.modo in MODOS_POLIGONO and evento.button() == Qt.MouseButton.LeftButton:
+            self.agregar_vertice_borrador(evento.scenePos())
+            self.terminar_poligono()
+            evento.accept()
+            return
         if self.modo != "seleccionar":
             self.mousePressEvent(evento)
             return
@@ -189,7 +525,7 @@ class EscenaGrafo(QGraphicsScene):
         posicion = evento.scenePos()
         if (
             evento.button() == Qt.MouseButton.LeftButton
-            and self.itemAt(posicion, QTransform()) is None
+            and self.lugar_para_nodo(posicion)
         ):
             self.agregar_nodo(posicion)
             evento.accept()
@@ -200,38 +536,45 @@ class EscenaGrafo(QGraphicsScene):
 
 class PanelPropiedades(QDockWidget):
     def __init__(self, parent):
-        super().__init__("Propiedades", parent)
+        super().__init__("Properties", parent)
         self.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
         self.setMinimumWidth(230)
 
         self.paginas = QStackedWidget(self)
-        self.aviso = QLabel("Selecciona un elemento del dibujo.")
+        self.aviso = QLabel("Select an item in the drawing.")
         self.aviso.setContentsMargins(12, 12, 12, 0)
         self.aviso.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.panel_nodos = PanelNodos()
         self.panel_aristas = PanelAristas()
+        self.desplazamiento_aristas = QScrollArea()
+        self.desplazamiento_aristas.setWidgetResizable(True)
+        self.desplazamiento_aristas.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.desplazamiento_aristas.setWidget(self.panel_aristas)
         self.panel_texto = PanelTexto()
         self.panel_linea = PanelLinea()
+        self.panel_forma = PanelForma()
         self.paneles = (
-            (Nodo, self.panel_nodos, "Propiedades del nodo"),
-            (Arista, self.panel_aristas, "Propiedades de la arista"),
-            (TextoLibre, self.panel_texto, "Propiedades del texto"),
-            (LineaLibre, self.panel_linea, "Propiedades del trazo"),
+            (Nodo, self.panel_nodos, "Node Properties"),
+            (Arista, self.panel_aristas, "Edge Properties"),
+            (TextoLibre, self.panel_texto, "Text Properties"),
+            (LineaLibre, self.panel_linea, "Stroke Properties"),
+            (FiguraEditable, self.panel_forma, "Shape Properties"),
         )
         self.paginas.addWidget(self.aviso)
         for _, panel, _ in self.paneles:
-            self.paginas.addWidget(panel)
+            self.paginas.addWidget(self.desplazamiento_aristas if panel is self.panel_aristas else panel)
         self.setWidget(self.paginas)
 
     def mostrar_elemento(self, elemento):
-        titulo = "Propiedades"
+        titulo = "Properties"
         pagina = self.aviso
         for tipo, panel, nombre in self.paneles:
             seleccionado = elemento if isinstance(elemento, tipo) else None
             panel.mostrar(seleccionado)
             if seleccionado is not None:
-                titulo, pagina = nombre, panel
-        self.setWindowTitle(titulo)
+                titulo = nombre
+                pagina = self.desplazamiento_aristas if panel is self.panel_aristas else panel
+        self.setWindowTitle(tr(titulo))
         self.paginas.setCurrentWidget(pagina)
 
 
@@ -257,6 +600,28 @@ def icono_herramienta(modo, color):
     elif modo == "texto":
         pintor.drawLine(QPointF(4, 5), QPointF(18, 5))
         pintor.drawLine(QPointF(11, 5), QPointF(11, 18))
+    elif modo == "forma":
+        camino = QPainterPath(QPointF(5, 17))
+        camino.cubicTo(QPointF(1, 10), QPointF(6, 2), QPointF(12, 4))
+        camino.cubicTo(QPointF(20, 2), QPointF(22, 12), QPointF(16, 14))
+        camino.cubicTo(QPointF(10, 14), QPointF(13, 22), QPointF(5, 17))
+        camino.closeSubpath()
+        pintor.drawPath(camino)
+    elif modo == "circulo":
+        centro = QPointF(11, 11)
+        pintor.drawEllipse(centro, 7.5, 7.5)
+        pintor.drawLine(centro, QPointF(17.5, 11))
+        pintor.setBrush(color)
+        pintor.drawEllipse(centro, 1, 1)
+    elif modo == "elipse":
+        pintor.drawEllipse(QPointF(11, 11), 7, 5)
+    elif modo == "rectangulo":
+        pintor.drawRect(QRectF(3.5, 6, 15, 10))
+    elif modo == "arco":
+        pintor.drawArc(QRectF(4, 4, 14, 14), 5 * 16, 155 * 16)
+    elif modo in MODOS_POLIGONO:
+        puntos = [QPointF(4, 16), QPointF(7, 5), QPointF(16, 4), QPointF(18, 15), QPointF(11, 18)]
+        pintor.drawPath(camino_poligonal(puntos, modo == "poligono_cerrado"))
     else:
         pintor.drawLine(QPointF(4, 17), QPointF(18, 5))
         if modo == "flecha":
@@ -276,19 +641,26 @@ class EditorGrafos(QObject):
         self.numeros = count(1)
         self.escena = None
         self.acciones_ventanas = []
+        self.elementos_copiados = []
+        self.desplazamiento_pegado = 0
+        self.historiales = QUndoGroup(self)
 
         self.area.setOption(QMdiArea.AreaOption.DontMaximizeSubWindowOnActivation)
         self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         self.panel = PanelPropiedades(ventana)
+        self.panel_grafo = PanelGrafo(self)
+        ventana.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.panel_grafo)
+        self.historiales.indexChanged.connect(self.panel_grafo.actualizar)
         ventana.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.panel)
 
-        self.barra = ventana.addToolBar("Herramientas del grafo")
+        self.barra = ventana.addToolBar("Graph tools")
         self.barra.setMovable(False)
         self.barra.setIconSize(QSize(22, 22))
         self.barra.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.crear_menus()
+        self.recuperacion = Recuperacion(self)
 
         self.area.subWindowActivated.connect(self.activar_grafo)
         self.activar_grafo(None)
@@ -299,59 +671,81 @@ class EditorGrafos(QObject):
 
     def crear_menus(self):
         barra_menu = self.ventana.menuBar()
-        archivo = barra_menu.addMenu("&Archivo")
-        edicion = barra_menu.addMenu("&Edici\u00f3n")
-        dibujo = barra_menu.addMenu("&Dibujo")
-        self.menu_ventana = barra_menu.addMenu("&Ventana")
-        ayuda = barra_menu.addMenu("A&yuda")
-        acerca_de = ayuda.addAction(f"Acerca de {NOMBRE_APLICACION}")
+        archivo = barra_menu.addMenu("&File")
+        edicion = barra_menu.addMenu("&Edit")
+        self.deshacer = self.historiales.createUndoAction(self.ventana, "Undo")
+        self.rehacer = self.historiales.createRedoAction(self.ventana, "Redo")
+        self.deshacer.setShortcuts(QKeySequence.StandardKey.Undo)
+        self.rehacer.setShortcuts(QKeySequence.StandardKey.Redo)
+        edicion.addActions([self.deshacer, self.rehacer])
+        edicion.addSeparator()
+        dibujo = barra_menu.addMenu("&Draw")
+        grafo = barra_menu.addMenu("&Graph")
+        vista = barra_menu.addMenu("&View")
+        self.menu_ventana = barra_menu.addMenu("&Window")
+        ayuda = barra_menu.addMenu("&Help")
+        acerca_de = ayuda.addAction(f"About {NOMBRE_APLICACION}")
         acerca_de.triggered.connect(self.mostrar_acerca_de)
 
         pixmap = QStyle.StandardPixmap
         self.icono_documento = self.icono("document-new", pixmap.SP_FileIcon)
-        nuevo = archivo.addAction(self.icono_documento, "Nuevo")
+        nuevo = archivo.addAction(self.icono_documento, "New")
         nuevo.setShortcut(QKeySequence(QKeySequence.StandardKey.New))
         nuevo.setAutoRepeat(False)
         nuevo.triggered.connect(self.nuevo_grafo)
 
-        abrir = archivo.addAction(self.icono("document-open", pixmap.SP_DialogOpenButton), "Abrir\u2026")
+        abrir = archivo.addAction(self.icono("document-open", pixmap.SP_DialogOpenButton), "Open\u2026")
         abrir.setShortcut(QKeySequence(QKeySequence.StandardKey.Open))
         abrir.triggered.connect(self.abrir_grafo)
 
-        guardar = archivo.addAction(self.icono("document-save", pixmap.SP_DialogSaveButton), "Guardar")
+        guardar = archivo.addAction(self.icono("document-save", pixmap.SP_DialogSaveButton), "Save")
         guardar.setShortcut(QKeySequence(QKeySequence.StandardKey.Save))
         guardar.triggered.connect(self.guardar_actual)
-        guardar_como = archivo.addAction("Guardar como\u2026")
+        guardar_como = archivo.addAction("Save As\u2026")
         guardar_como.setShortcut(QKeySequence(QKeySequence.StandardKey.SaveAs))
         guardar_como.triggered.connect(self.guardar_como_actual)
         archivo.addSeparator()
 
         exportar = archivo.addAction(
             self.icono("document-export", pixmap.SP_ArrowDown),
-            "Exportar a TikZ",
+            "Export to TikZ",
         )
         exportar.triggered.connect(self.exportar_actual)
 
+        copiar_tikz = archivo.addAction(self.icono("edit-copy", pixmap.SP_FileIcon), "Copy TikZ")
+        copiar_tikz.setToolTip("Copy TikZ code to the clipboard")
+        copiar_tikz.triggered.connect(self.copiar_tikz_actual)
+
+        ver_tikz = archivo.addAction("LaTeX Export and Preview…")
+        ver_tikz.triggered.connect(self.mostrar_tikz_actual)
+
         cerrar = archivo.addAction(
             self.icono("window-close", pixmap.SP_TitleBarCloseButton),
-            "Cerrar grafo",
+            "Close Graph",
         )
         cerrar.setShortcut(QKeySequence(QKeySequence.StandardKey.Close))
         cerrar.triggered.connect(self.cerrar_actual)
         archivo.addSeparator()
-        salir = archivo.addAction("Salir")
+        salir = archivo.addAction("Quit")
         salir.setShortcut(QKeySequence(QKeySequence.StandardKey.Quit))
         salir.triggered.connect(self.ventana.close)
 
-        self.barra.addActions([nuevo, abrir, guardar, exportar, cerrar])
+        self.barra.addActions([nuevo, abrir, guardar, exportar, copiar_tikz, cerrar])
+        self.barra.widgetForAction(copiar_tikz).setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.barra.addSeparator()
 
         self.modos = {}
         grupo = QActionGroup(self.barra)
         color = self.ventana.palette().windowText().color()
         herramientas = (
-            (edicion, (("Seleccionar", "seleccionar"), ("Nodo", "nodo"), ("Arista", "arista"))),
-            (dibujo, (("Texto", "texto"), ("Recta libre", "linea"), ("Flecha libre", "flecha"))),
+            (edicion, (("Select", "seleccionar"), ("Node", "nodo"), ("Edge", "arista"))),
+            (dibujo, (
+                ("Text", "texto"), ("Line", "linea"), ("Arrow", "flecha"),
+                ("Freehand Shape", "forma"),
+                ("Circle", "circulo"), ("Ellipse", "elipse"), ("Rectangle", "rectangulo"),
+                ("Arc", "arco"),
+                ("Open Polygon", "poligono_abierto"), ("Closed Polygon", "poligono_cerrado"),
+            )),
         )
         for menu, modos in herramientas:
             for texto, modo in modos:
@@ -365,43 +759,89 @@ class EditorGrafos(QObject):
         grupo.triggered.connect(self.cambiar_modo)
 
         edicion.addSeparator()
+        self.copiar = edicion.addAction("Copy")
+        self.copiar.setShortcuts(QKeySequence.StandardKey.Copy)
+        self.copiar.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.copiar.setAutoRepeat(False)
+        self.copiar.triggered.connect(self.copiar_seleccion)
+
+        self.pegar = edicion.addAction("Paste")
+        self.pegar.setShortcuts(QKeySequence.StandardKey.Paste)
+        self.pegar.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.pegar.setAutoRepeat(False)
+        self.pegar.triggered.connect(self.pegar_actual)
+
+        ordenar = edicion.addMenu("Align and Distribute")
+        self.acciones_ordenar_nodos = []
+        for nombre, eje, distribuir in (
+            ("Align in a Row", "y", False),
+            ("Align in a Column", "x", False),
+            ("Distribute Horizontally", "x", True),
+            ("Distribute Vertically", "y", True),
+        ):
+            accion = ordenar.addAction(nombre)
+            accion.triggered.connect(
+                lambda marcado=False, eje=eje, distribuir=distribuir: self.ordenar_nodos(eje, distribuir)
+            )
+            self.acciones_ordenar_nodos.append((accion, 3 if distribuir else 2))
+
+        self.agrandar_nodos = edicion.addAction("Enlarge Nodes")
+        self.reducir_nodos = edicion.addAction("Shrink Nodes")
+        for accion, tecla, incremento in (
+            (self.agrandar_nodos, Qt.Key.Key_Plus, 4),
+            (self.reducir_nodos, Qt.Key.Key_Minus, -4),
+        ):
+            accion.setShortcut(QKeySequence(tecla))
+            accion.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            accion.triggered.connect(
+                lambda marcado=False, paso=incremento: self.cambiar_tamano_seleccion(paso)
+            )
+
         self.borrar = edicion.addAction(
             self.icono("edit-delete", pixmap.SP_TrashIcon),
-            "Borrar",
+            "Delete",
         )
-        self.borrar.setToolTip("Borrar la selecci\u00f3n (Supr)")
+        self.borrar.setToolTip("Delete the selection (Delete)")
         self.borrar.triggered.connect(self.borrar_actual)
         self.barra.addAction(self.borrar)
 
-        cascada = self.menu_ventana.addAction("Cascada")
-        mosaico = self.menu_ventana.addAction("Mosaico")
+        cascada = self.menu_ventana.addAction("Cascade")
+        mosaico = self.menu_ventana.addAction("Tile")
         cascada.triggered.connect(self.area.cascadeSubWindows)
         mosaico.triggered.connect(self.area.tileSubWindows)
         self.separador_ventanas = self.menu_ventana.addSeparator()
         self.menu_ventana.aboutToShow.connect(self.listar_ventanas)
+        vista.addAction(self.panel_grafo.toggleViewAction())
+        self.herramientas = Herramientas(self, archivo, guardar, cerrar, edicion, grafo, vista)
         self.acciones_documento = (
-            guardar, guardar_como, exportar, cerrar, cascada, mosaico, *self.modos.values()
+            guardar, guardar_como, exportar, copiar_tikz, ver_tikz, cerrar, cascada, mosaico, *self.modos.values()
         )
+
+        self.preferencias = Preferencias(self, vista)
+
+    def actualizar_iconos(self, color):
+        for modo, accion in self.modos.items():
+            accion.setIcon(icono_herramienta(modo, color))
 
     @Slot()
     def mostrar_acerca_de(self):
         QMessageBox.about(
             self.ventana,
-            f"Acerca de {NOMBRE_APLICACION}",
+            f"About {NOMBRE_APLICACION}",
             f"<h2>{NOMBRE_APLICACION}</h2>"
-            f"<p>Versi\u00f3n {VERSION_APLICACION}</p>"
-            "<p>Editor visual de grafos y d\u00edgrafos con exportaci\u00f3n a TikZ.</p>"
-            "<p><b>Autor</b> &mdash; Jorge Mario Garc\u00eda Usuga<br>"
-            "<b>Contacto</b> &mdash; <a href='mailto:jmgarcia@uniquindio.edu.co'>"
+            f"<p>Version {VERSION_APLICACION}</p>"
+            "<p>Visual editor for graphs and directed graphs with TikZ export.</p>"
+            "<p><b>Author</b> &mdash; Jorge Mario Garc\u00eda Usuga<br>"
+            "<b>Contact</b> &mdash; <a href='mailto:jmgarcia@uniquindio.edu.co'>"
             "jmgarcia@uniquindio.edu.co</a></p>"
-            "<p><b>Asistencia en el desarrollo</b> &mdash; ChatGPT (OpenAI)<br>"
-            "<b>Licencia de c\u00f3digo abierto</b> &mdash; MIT</p>",
+            "<p><b>Development assistance</b> &mdash; ChatGPT (OpenAI)<br>"
+            "<b>Open-source license</b> &mdash; MIT</p>",
         )
 
     @Slot()
     def nuevo_grafo(self):
         numero = next(self.numeros)
-        self.mostrar_documento(self.crear_vista(), f"Grafo {numero}")
+        self.mostrar_documento(self.crear_vista(), f"{tr('Graph')} {numero}")
 
     def crear_vista(self):
         vista = VistaGrafo()
@@ -409,19 +849,30 @@ class EditorGrafos(QObject):
         vista.setRenderHint(QPainter.RenderHint.Antialiasing)
         vista.setResizeAnchor(VistaGrafo.ViewportAnchor.AnchorViewCenter)
         escena = EscenaGrafo(vista)
+        self.historiales.addStack(escena.historial)
         vista.setScene(escena)
+        escena.historial.indexChanged.connect(vista.limpiar_resaltado)
+        vista.viewport().setMouseTracking(True)
         escena.mensaje.connect(self.mostrar_mensaje)
         escena.selectionChanged.connect(self.actualizar_seleccion)
         escena.trazado_cambiado.connect(self.actualizar_seleccion)
+        vista.addActions([self.copiar, self.pegar, self.agrandar_nodos, self.reducir_nodos])
 
-        supr = QShortcut(QKeySequence(Qt.Key.Key_Delete), vista)
-        supr.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        supr.activated.connect(escena.borrar_seleccion)
+        for tecla, funcion in (
+            (Qt.Key.Key_Delete, escena.borrar_seleccion),
+            (Qt.Key.Key_Return, escena.terminar_poligono),
+            (Qt.Key.Key_Enter, escena.terminar_poligono),
+            (Qt.Key.Key_Escape, escena.cancelar_figura),
+        ):
+            atajo = QShortcut(QKeySequence(tecla), vista)
+            atajo.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            atajo.activated.connect(funcion)
         return vista
 
     def mostrar_documento(self, vista, titulo, ruta=None):
-        vista.setAccessibleName(f"Lienzo de {titulo}")
+        vista.setAccessibleName(f"Canvas for {titulo}")
         documento = DocumentoGrafo(vista, titulo, self.guardar_documento, ruta)
+        documento.cerrado.connect(self.recuperacion.limpiar)
         documento.setWindowIcon(self.icono_documento)
         self.area.addSubWindow(documento)
 
@@ -450,7 +901,7 @@ class EditorGrafos(QObject):
     @Slot()
     def abrir_grafo(self):
         nombre, _ = QFileDialog.getOpenFileName(
-            self.ventana, "Abrir grafo", "", "Grafos (*.grafo);;Todos los archivos (*)"
+            self.ventana, "Open Graph", "", "Graphs (*.grafo);;All files (*)"
         )
         if nombre:
             self.abrir_archivo(nombre)
@@ -466,14 +917,15 @@ class EditorGrafos(QObject):
             datos = leer_grafo(ruta)
             vista = self.crear_vista()
             restaurar_grafo(vista.scene(), datos)
+            vista.scene().historial.reiniciar()
         except (OSError, ValueError, KeyError, OverflowError) as error:
             if vista is not None:
                 vista.deleteLater()
-            QMessageBox.critical(self.ventana, "Abrir grafo", f"No se pudo abrir el grafo.\n{error}")
+            QMessageBox.critical(self.ventana, "Open Graph", f"Could not open the graph.\n{error}")
             return None
 
         documento = self.mostrar_documento(vista, ruta.name, ruta)
-        self.estado.showMessage(f"Grafo abierto: {ruta}", 5000)
+        self.estado.showMessage(f"Opened graph {ruta}", 5000)
         return documento
 
     @Slot()
@@ -491,9 +943,9 @@ class EditorGrafos(QObject):
     def guardar_documento(self, documento, como=False):
         ruta = documento.ruta
         if como or ruta is None:
-            elegido = QFileDialog(self.ventana, "Guardar grafo")
+            elegido = QFileDialog(self.ventana, "Save Graph")
             elegido.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
-            elegido.setNameFilter("Grafos (*.grafo)")
+            elegido.setNameFilter("Graphs (*.grafo)")
             elegido.setDefaultSuffix("grafo")
             elegido.selectFile(str(ruta) if ruta else f"{documento.windowTitle()}.grafo")
             rutas = elegido.selectedFiles() if elegido.exec() else []
@@ -506,14 +958,15 @@ class EditorGrafos(QObject):
             ruta = Path(ruta).resolve()
             abierto = self.documento_en_ruta(ruta)
             if abierto is not None and abierto is not documento:
-                QMessageBox.warning(self.ventana, "Guardar grafo", "Ese archivo est\u00e1 abierto en otro documento.")
+                QMessageBox.warning(self.ventana, "Save Graph", "That file is open in another document.")
                 return False
             documento.guardar(ruta)
+            self.recuperacion.limpiar(documento)
         except (OSError, ValueError) as error:
-            QMessageBox.critical(self.ventana, "Guardar grafo", f"No se pudo guardar el grafo.\n{error}")
+            QMessageBox.critical(self.ventana, "Save Graph", f"Could not save the graph.\n{error}")
             return False
 
-        self.estado.showMessage(f"Grafo guardado: {ruta}", 5000)
+        self.estado.showMessage(f"Saved graph {ruta}", 5000)
         return True
 
     def eventFilter(self, objeto, evento):
@@ -535,6 +988,7 @@ class EditorGrafos(QObject):
         if documento is None:
             documento = self.area.currentSubWindow()
 
+        anterior = self.escena
         self.escena = None
         if documento is not None and isValid(documento) and documento.isVisible():
             vista = documento.widget()
@@ -542,6 +996,12 @@ class EditorGrafos(QObject):
                 self.escena = vista.scene()
 
         escena = self.escena
+        if anterior is not escena and anterior is not None and isValid(anterior):
+            for vista in anterior.views():
+                if vista.reproductor is not None:
+                    vista.reproductor.close()
+        self.historiales.setActiveStack(escena.historial if escena is not None else None)
+        self.panel_grafo.actualizar()
         for accion in self.acciones_documento:
             if isValid(accion):
                 accion.setEnabled(escena is not None)
@@ -549,8 +1009,8 @@ class EditorGrafos(QObject):
         modo = escena.modo if escena is not None else "seleccionar"
         if isValid(self.modos[modo]):
             self.modos[modo].setChecked(True)
-        mensaje = escena.instruccion_actual() if escena is not None else "Pulsa Nuevo para crear un grafo."
-        self.estado.showMessage(mensaje)
+        mensaje = escena.instruccion_actual() if escena is not None else "Click New to create a graph."
+        self.estado.showMessage(tr(mensaje))
         self.actualizar_seleccion()
 
     @Slot()
@@ -561,18 +1021,67 @@ class EditorGrafos(QObject):
         seleccion = []
         if escena is not None and isValid(escena) and escena.modo == "seleccionar":
             seleccion = escena.selectedItems()
+        cantidad_nodos = sum(isinstance(item, Nodo) for item in seleccion)
+        self.agrandar_nodos.setEnabled(cantidad_nodos > 0)
+        self.reducir_nodos.setEnabled(cantidad_nodos > 0)
+        for accion, minimo in self.acciones_ordenar_nodos:
+            accion.setEnabled(cantidad_nodos >= minimo)
+        self.copiar.setEnabled(any(isinstance(item, TIPOS_COPIABLES) for item in seleccion))
+        self.pegar.setEnabled(escena is not None and bool(self.elementos_copiados))
         self.borrar.setEnabled(bool(seleccion))
         self.panel.mostrar_elemento(seleccion[0] if len(seleccion) == 1 else None)
+        self.herramientas.actualizar(escena, seleccion)
 
     @Slot(str)
     def mostrar_mensaje(self, texto):
         if self.sender() is self.escena and isValid(self.estado):
             self.modos[self.escena.modo].setChecked(True)
-            self.estado.showMessage(texto)
+            self.estado.showMessage(tr(texto))
 
     def cambiar_modo(self, accion):
         if self.escena is not None:
             self.escena.cambiar_modo(accion.data())
+
+    def ordenar_nodos(self, eje, distribuir):
+        if self.escena is not None:
+            self.escena.ordenar_nodos(eje, distribuir)
+
+    def cambiar_tamano_seleccion(self, incremento):
+        if self.escena is None or self.escena.modo != "seleccionar":
+            return
+        for item in self.escena.selectedItems():
+            if isinstance(item, Nodo):
+                item.cambiar_tamano(item.tamano + incremento)
+        self.escena.historial.registrar("Resize nodes")
+        self.actualizar_seleccion()
+
+    @Slot()
+    def copiar_seleccion(self):
+        escena = self.escena
+        if escena is None or escena.modo != "seleccionar":
+            return
+
+        elementos = [
+            capturar_elemento(item)
+            for item in escena.items(Qt.SortOrder.AscendingOrder)
+            if isinstance(item, TIPOS_COPIABLES) and item.isSelected()
+        ]
+        if elementos:
+            self.elementos_copiados = elementos
+            self.desplazamiento_pegado = 0
+            self.pegar.setEnabled(True)
+            self.estado.showMessage("Selection copied.", 3500)
+
+    @Slot()
+    def pegar_actual(self):
+        if self.escena is None or not self.elementos_copiados:
+            return
+
+        distancia = self.desplazamiento_pegado + 2 * PASO_CUADRICULA
+        copias = self.escena.pegar_elementos(self.elementos_copiados, QPointF(distancia, distancia))
+        self.desplazamiento_pegado = distancia
+        self.area.currentSubWindow().widget().ensureVisible(copias[0])
+        self.estado.showMessage("Items pasted.", 3500)
 
     @Slot()
     def borrar_actual(self):
@@ -583,6 +1092,17 @@ class EditorGrafos(QObject):
     def exportar_actual(self):
         if self.escena is not None:
             exportar_tikz(self.ventana, self.escena)
+
+    @Slot()
+    def copiar_tikz_actual(self):
+        if self.escena is not None:
+            QApplication.clipboard().setText(generar_tikz(self.escena))
+            self.estado.showMessage("TikZ code copied to the clipboard.", 5000)
+
+    @Slot()
+    def mostrar_tikz_actual(self):
+        if self.escena is not None:
+            mostrar_tikz(self.ventana, self.escena)
 
     @Slot()
     def cerrar_actual(self):
@@ -622,7 +1142,7 @@ def crear_ventana():
     ruta = Path(__file__).with_name("ventana.ui")
     archivo = QFile(str(ruta))
     if not archivo.open(QIODevice.OpenModeFlag.ReadOnly):
-        raise RuntimeError(f"No se pudo abrir {ruta}: {archivo.errorString()}")
+        raise RuntimeError(f"Could not open {ruta} ({archivo.errorString()}).")
 
     cargador = QUiLoader()
     try:
@@ -631,11 +1151,11 @@ def crear_ventana():
         archivo.close()
 
     if ventana is None:
-        raise RuntimeError(f"No se pudo cargar {ruta}: {cargador.errorString()}")
+        raise RuntimeError(f"Could not load {ruta} ({cargador.errorString()}).")
 
     area = ventana.findChild(QMdiArea, "areaGrafos")
     if area is None:
-        raise RuntimeError("ventana.ui debe tener un QMdiArea llamado areaGrafos.")
+        raise RuntimeError("ventana.ui must contain a QMdiArea named areaGrafos.")
 
     ventana.editor = EditorGrafos(ventana, area)
     return ventana
@@ -647,7 +1167,9 @@ def main():
     app.setApplicationVersion(VERSION_APLICACION)
     ventana = crear_ventana()
     ventana.show()
-    ventana.editor.nuevo_grafo()
+    ventana.editor.recuperacion.recuperar()
+    if not ventana.editor.area.subWindowList():
+        ventana.editor.nuevo_grafo()
     return app.exec()
 
 

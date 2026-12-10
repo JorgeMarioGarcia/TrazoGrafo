@@ -13,6 +13,11 @@ from PySide6.QtWidgets import (
 
 from cuadricula import ajustar_a_cuadricula
 from etiquetas import CamposEtiqueta, EtiquetaGrafo
+from historial import registrar_edicion
+
+
+TAMANO_MINIMO = 8
+TAMANO_MAXIMO = 400
 
 
 class Nodo(QGraphicsPathItem):
@@ -22,6 +27,7 @@ class Nodo(QGraphicsPathItem):
         self.aristas = []
         self.forma = "circulo"
         self.tamano = 40
+        self._ajuste_individual = True
 
         self.setBrush(QBrush(QColor("#dbeafe")))
         self.setPen(QPen(QColor("#1d4ed8"), 2))
@@ -63,8 +69,25 @@ class Nodo(QGraphicsPathItem):
         for arista in self.aristas:
             arista.actualizar()
 
+    def cambiar_tamano(self, tamano):
+        tamano = min(TAMANO_MAXIMO, max(TAMANO_MINIMO, tamano))
+        if self.tamano != tamano:
+            self.tamano = tamano
+            self.actualizar_forma()
+
+    def mover_con_grupo(self, posicion):
+        self._ajuste_individual = False
+        try:
+            self.setPos(posicion)
+        finally:
+            self._ajuste_individual = True
+
     def itemChange(self, cambio, valor):
-        if cambio == QGraphicsItem.GraphicsItemChange.ItemPositionChange and self.scene() is not None:
+        if (
+            cambio == QGraphicsItem.GraphicsItemChange.ItemPositionChange
+            and self.scene() is not None
+            and self._ajuste_individual
+        ):
             return ajustar_a_cuadricula(valor)
         if cambio == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
             self.actualizar_aristas()
@@ -80,22 +103,22 @@ class PanelNodos(QWidget):
         self.campos_etiqueta = CamposEtiqueta(formulario)
         self.forma = QComboBox()
         self.forma.addItem("Circular", "circulo")
-        self.forma.addItem("Cuadrado", "cuadrado")
-        self.forma.addItem("Rombo", "rombo")
+        self.forma.addItem("Square", "cuadrado")
+        self.forma.addItem("Diamond", "rombo")
 
         self.tamano = QSpinBox()
-        self.tamano.setRange(24, 200)
+        self.tamano.setRange(TAMANO_MINIMO, TAMANO_MAXIMO)
         self.grosor = QSpinBox()
         self.grosor.setRange(1, 12)
 
         self.relleno = QPushButton()
         self.borde = QPushButton()
 
-        formulario.addRow("Forma", self.forma)
-        formulario.addRow("Tama\u00f1o", self.tamano)
-        formulario.addRow("Relleno", self.relleno)
-        formulario.addRow("Borde", self.borde)
-        formulario.addRow("Grosor del borde", self.grosor)
+        formulario.addRow("Shape", self.forma)
+        formulario.addRow("Size", self.tamano)
+        formulario.addRow("Fill", self.relleno)
+        formulario.addRow("Border", self.borde)
+        formulario.addRow("Border width", self.grosor)
 
         self.forma.activated.connect(self.editar_forma)
         self.tamano.valueChanged.connect(self.editar_tamano)
@@ -119,11 +142,12 @@ class PanelNodos(QWidget):
         if self.nodo is not None:
             self.nodo.forma = self.forma.itemData(indice)
             self.nodo.actualizar_forma()
+            registrar_edicion(self.nodo, "Change node shape")
 
     def editar_tamano(self, valor):
         if self.nodo is not None:
-            self.nodo.tamano = valor
-            self.nodo.actualizar_forma()
+            self.nodo.cambiar_tamano(valor)
+            registrar_edicion(self.nodo, "Resize node")
 
     def editar_grosor(self, valor):
         if self.nodo is not None:
@@ -131,6 +155,7 @@ class PanelNodos(QWidget):
             lapiz.setWidth(valor)
             self.nodo.setPen(lapiz)
             self.nodo.actualizar_aristas()
+            registrar_edicion(self.nodo, "Change border width")
 
     def elegir_color(self, propiedad):
         nodo = self.nodo
@@ -139,7 +164,8 @@ class PanelNodos(QWidget):
 
         lapiz = nodo.pen()
         actual = nodo.brush().color() if propiedad == "relleno" else lapiz.color()
-        color = QColorDialog.getColor(actual, self, f"Color de {propiedad}")
+        nombre_propiedad = "fill" if propiedad == "relleno" else "border"
+        color = QColorDialog.getColor(actual, self, f"{nombre_propiedad.capitalize()} color")
         if not color.isValid():
             return
 
@@ -150,6 +176,7 @@ class PanelNodos(QWidget):
             nodo.setPen(lapiz)
 
         self.mostrar_colores()
+        registrar_edicion(nodo, f"Change {nombre_propiedad} color")
 
     def mostrar_colores(self):
         colores = (

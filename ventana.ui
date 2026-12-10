@@ -30,7 +30,7 @@
     <item>
      <widget class="QMdiArea" name="areaGrafos">
       <property name="accessibleName">
-       <string>Documentos de grafos</string>
+       <string>Graph documents</string>
       </property>
      </widget>
     </item>

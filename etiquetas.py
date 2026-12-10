@@ -4,6 +4,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFontInfo, QImage, QPainterPath
 from PySide6.QtWidgets import QComboBox, QGraphicsSimpleTextItem, QLabel, QLineEdit
 
+from historial import registrar_edicion
+
 try:
     import numpy as np
     from matplotlib.font_manager import FontProperties
@@ -71,13 +73,13 @@ class EtiquetaGrafo(QGraphicsSimpleTextItem):
             expresion = self.expresion_latex()
             if expresion:
                 if ANALIZADOR is None:
-                    self.aviso = "Instala Matplotlib para ver las etiquetas LaTeX en el lienzo."
+                    self.aviso = "Install Matplotlib to preview LaTeX labels on the canvas."
                 else:
                     pixeles = QFontInfo(self.font()).pixelSize()
                     color = self.brush().color().name()
                     self.imagen = imagen_matematica(expresion, pixeles, color)
                     if self.imagen is None:
-                        self.aviso = "Vista previa no disponible para esta expresi\u00f3n."
+                        self.aviso = "Preview unavailable for this expression."
 
         self.setToolTip(self.aviso)
         self.update()
@@ -104,22 +106,26 @@ class EtiquetaGrafo(QGraphicsSimpleTextItem):
 class CamposEtiqueta:
     def __init__(self, formulario):
         self.elemento = None
+        self.fusion_texto = object()
         self.entrada = QLineEdit()
         self.formato = QComboBox()
         self.formato.addItem("LaTeX", "latex")
-        self.formato.addItem("Texto", "texto")
+        self.formato.addItem("Plain text", "texto")
         self.aviso = QLabel()
         self.aviso.setWordWrap(True)
 
-        formulario.addRow("Etiqueta", self.entrada)
-        formulario.addRow("Formato", self.formato)
+        formulario.addRow("Label", self.entrada)
+        formulario.addRow("Format", self.formato)
         formulario.addRow(self.aviso)
         self.aviso.hide()
 
-        self.entrada.textEdited.connect(self.editar)
-        self.formato.activated.connect(self.editar)
+        self.entrada.textEdited.connect(lambda: self.editar(self.fusion_texto))
+        self.entrada.editingFinished.connect(self.terminar_edicion)
+        self.formato.activated.connect(lambda: self.editar())
 
     def mostrar(self, elemento):
+        if self.elemento is not elemento:
+            self.terminar_edicion()
         self.elemento = elemento
         if elemento is None:
             return
@@ -129,10 +135,14 @@ class CamposEtiqueta:
         self.formato.setCurrentIndex(self.formato.findData(etiqueta.formato))
         self.actualizar_aviso()
 
-    def editar(self):
+    def terminar_edicion(self):
+        self.fusion_texto = object()
+
+    def editar(self, fusion=None):
         if self.elemento is not None:
             self.elemento.cambiar_etiqueta(self.entrada.text(), self.formato.currentData())
             self.actualizar_aviso()
+            registrar_edicion(self.elemento, "Edit label", fusion)
 
     def actualizar_aviso(self):
         etiqueta = self.elemento.etiqueta

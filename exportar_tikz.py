@@ -1,10 +1,14 @@
-from PySide6.QtCore import QIODevice, QSaveFile, Qt
-from PySide6.QtGui import QFontInfo
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFontInfo, QFont, QFontMetrics
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from intercambio_tikz import proyecto
 from adornos import LineaLibre, TextoLibre
+from archivos_grafo import guardar_bytes
 from aristas import Arista
+from formas import Arco, Elipse, FiguraEditable, Poligono, Rectangulo
 from nodos import Nodo
+from recorrido import ROJO, color_clase, marcadores, paralela
 
 
 PUNTOS_POR_PIXEL = 0.75
@@ -128,7 +132,8 @@ def dibujar_etiqueta(etiqueta, colores):
     tamano = QFontInfo(etiqueta.font()).pixelSize()
     fuente = rf"\sffamily\fontsize{{{puntos(tamano)}}}{{{puntos(1.2 * tamano)}}}\selectfont"
     color = nombre_color(etiqueta.brush().color(), colores)
-    return rf"  \node[inner sep=0pt, text={color}, font={{{fuente}}}] at {posicion} {{{texto}}};"
+    rotacion = f", rotate={numero(-etiqueta.rotation())}" if etiqueta.rotation() else ""
+    return rf"  \node[inner sep=0pt, text={color}, font={{{fuente}}}{rotacion}] at {posicion} {{{texto}}};"
 
 
 def dibujar_trazo(trazo, colores):
@@ -142,38 +147,144 @@ def dibujar_trazo(trazo, colores):
         for punta in trazo.puntas:
             vertices = [trazo.mapToScene(punto) for punto in punta]
             contorno = " -- ".join(coordenada(punto.x(), punto.y()) for punto in vertices)
-            comandos.append(rf"  \path[fill={color}] {contorno} -- cycle;")
+            if trazo.forma_punta == "abierta":
+                ancho = puntos(trazo.pen().widthF())
+                comandos.append(rf"  \path[draw={color}, line width={ancho}, line join=round] {contorno};")
+            else:
+                comandos.append(rf"  \path[fill={color}] {contorno} -- cycle;")
     return comandos
 
 
-def generar_tikz(escena):
+def dibujar_forma(forma, colores):
+    opciones = opciones_contorno(forma.pen(), colores)
+    opciones.append("line join=round")
+    tinta = forma.pen().color()
+    if tinta.alpha() < 255:
+        opciones.append(f"draw opacity={numero(tinta.alphaF())}")
+    if forma.tiene_relleno:
+        relleno = forma.color_relleno
+        opciones.extend((f"fill={nombre_color(relleno, colores)}", "even odd rule"))
+        if relleno.alpha() < 255:
+            opciones.append(f"fill opacity={numero(relleno.alphaF())}")
+    if isinstance(forma, Elipse):
+        centro = forma.scenePos()
+        posicion = coordenada(centro.x(), centro.y())
+        if forma.circular:
+            trazado = f"{posicion} circle[radius={puntos(forma.radio_x)}]"
+        else:
+            trazado = (
+                f"{posicion} ellipse[x radius={puntos(forma.radio_x)}, "
+                f"y radius={puntos(forma.radio_y)}]"
+            )
+    elif isinstance(forma, Rectangulo):
+        marco = forma.marco()
+        inicio = forma.mapToScene(marco.topLeft())
+        fin = forma.mapToScene(marco.bottomRight())
+        trazado = f"{coordenada(inicio.x(), inicio.y())} rectangle {coordenada(fin.x(), fin.y())}"
+    elif isinstance(forma, Arco):
+        inicio = forma.mapToScene(forma.punto_angular(forma.inicio))
+        trazado = (
+            f"{coordenada(inicio.x(), inicio.y())} arc[start angle={numero(forma.inicio)}, "
+            f"delta angle={numero(forma.barrido)}, radius={puntos(forma.radio)}]"
+        )
+        if forma.cerrada:
+            if abs(forma.barrido) < 360:
+                centro = forma.scenePos()
+                trazado = f"{coordenada(centro.x(), centro.y())} -- {trazado}"
+            trazado += " -- cycle"
+    elif isinstance(forma, Poligono):
+        vertices = [forma.mapToScene(punto) for punto in forma.puntos]
+        trazado = " -- ".join(coordenada(punto.x(), punto.y()) for punto in vertices)
+        if forma.cerrada:
+            trazado += " -- cycle"
+    else:
+        trazado = trazado_tikz(forma.mapToScene(forma.path()))
+        if forma.cerrada:
+            trazado += " -- cycle"
+    return rf"  \path[{', '.join(opciones)}] {trazado};"
+
+
+def dibujar_resultado(escena, recorrido, colores):
+    nodos, aristas, clases = recorrido
+    comandos = ["  % Algorithm result"]
+    rojo = nombre_color(ROJO, colores)
+    if aristas:
+        marco = escena.itemsBoundingRect().adjusted(-10, -10, 10, 10)
+        comandos.append(r"  \begin{scope}[even odd rule]")
+        contornos = [f"{coordenada(marco.left(), marco.top())} rectangle "
+                     f"{coordenada(marco.right(), marco.bottom())}"]
+        for nodo in dict.fromkeys([*nodos, *(n for a in aristas for n in (a.origen, a.destino))]):
+            contornos.append(trazado_tikz(nodo.mapToScene(nodo.path())) + " -- cycle")
+        comandos.append(r"    \clip " + "\n      ".join(contornos) + ";")
+        for arista in dict.fromkeys(aristas):
+            curva = paralela(arista.mapToScene(arista.path()), 4.5 + arista.pen().widthF() / 2)
+            if not curva.isEmpty():
+                comandos.append(rf"    \draw[{rojo}, line width={puntos(2.8)}, line join=round] {trazado_tikz(curva)};")
+        comandos.append(r"  \end{scope}")
+    fuente = QFont()
+    fuente.setPixelSize(12)
+    fuente.setBold(True)
+    for nodo, texto, rect in marcadores(escena, nodos, QFontMetrics(fuente)):
+        if nodo in clases:
+            color = nombre_color(color_clase(clases[nodo]), colores)
+            comandos.append(rf"  \draw[{color}, line width={puntos(4)}] {trazado_tikz(nodo.mapToScene(nodo.path()))} -- cycle;")
+        centro = rect.center()
+        comandos.append(
+            rf"  \node[fill={rojo}, draw=white, text=white, line width={puntos(1.8)}, "
+            rf"minimum width={puntos(rect.width())}, minimum height={puntos(rect.height())}, "
+            rf"rounded corners={puntos(10.5)}, inner sep=0pt, font={{\sffamily\bfseries\fontsize{{9bp}}{{10bp}}\selectfont}}] "
+            rf"at {coordenada(centro.x(), centro.y())} {{{texto}}};"
+        )
+    return comandos
+
+
+def generar_tikz(escena, recorrido=None, editable=True):
     colores = {}
     comandos = []
 
     for elemento in escena.items(Qt.SortOrder.AscendingOrder):
         if isinstance(elemento, Nodo):
-            comandos.append(f"  % Nodo {elemento.numero}")
+            comandos.append(f"  % Node {elemento.numero}")
             comandos.append(dibujar_nodo(elemento, colores))
         elif isinstance(elemento, Arista):
             origen, destino = elemento.origen.numero, elemento.destino.numero
-            referencia = f"Lazo en el nodo {origen}" if elemento.es_lazo else f"Arista {origen}--{destino}"
+            referencia = f"Loop at node {origen}" if elemento.es_lazo else f"Edge {origen}--{destino}"
             comandos.append(f"  % {referencia}")
             comandos.extend(dibujar_trazo(elemento, colores))
+            if elemento.mostrar_peso:
+                comandos.append(dibujar_etiqueta(elemento.etiqueta_peso, colores))
         elif isinstance(elemento, LineaLibre):
-            comandos.append("  % Flecha libre" if elemento.flecha else "  % Recta libre")
+            comandos.append("  % Arrow" if elemento.flecha else "  % Line")
             comandos.extend(dibujar_trazo(elemento, colores))
             continue
+        elif isinstance(elemento, FiguraEditable):
+            if isinstance(elemento, Elipse):
+                nombre = "Circle" if elemento.circular else "Ellipse"
+            elif isinstance(elemento, Rectangulo):
+                nombre = "Rectangle"
+            elif isinstance(elemento, Arco):
+                nombre = "Pie sector" if elemento.cerrada else "Circular arc"
+            elif isinstance(elemento, Poligono):
+                nombre = "Closed polygon" if elemento.cerrada else "Open polygon"
+            else:
+                nombre = "Freehand shape"
+            comandos.append(f"  % {nombre}")
+            comandos.append(dibujar_forma(elemento, colores))
+            continue
         elif isinstance(elemento, TextoLibre):
-            comandos.append("  % Texto libre")
+            comandos.append("  % Text")
         else:
             continue
 
         if elemento.etiqueta.text():
             comandos.append(dibujar_etiqueta(elemento.etiqueta, colores))
 
+    if recorrido is not None:
+        comandos.extend(dibujar_resultado(escena, recorrido, colores))
+
     unidad = puntos(1)
     lineas = [
-        r"% Requiere \usepackage{tikz} en el preambulo.",
+        r"% Requires \usepackage{tikz} in the preamble.",
         rf"\begin{{tikzpicture}}[x={unidad}, y={unidad}, line cap=round, line join=bevel]",
     ]
     for nombre, rgb in sorted(colores.items()):
@@ -182,27 +293,17 @@ def generar_tikz(escena):
         lineas.append("")
     lineas.extend(comandos)
     lineas.append(r"\end{tikzpicture}")
-    return "\n".join(lineas) + "\n"
+    return "\n".join(lineas) + "\n" + (proyecto(escena) if editable else "")
 
 
 def guardar_tikz(escena, ruta):
-    datos = generar_tikz(escena).encode("utf-8")
-    archivo = QSaveFile(ruta)
-    if not archivo.open(QIODevice.OpenModeFlag.WriteOnly):
-        raise OSError(archivo.errorString())
-
-    if archivo.write(datos) != len(datos):
-        detalle = archivo.errorString()
-        archivo.cancelWriting()
-        raise OSError(detalle)
-    if not archivo.commit():
-        raise OSError(archivo.errorString())
+    guardar_bytes(ruta, generar_tikz(escena).encode("utf-8"))
 
 
-def exportar_tikz(ventana, escena):
-    dialogo = QFileDialog(ventana, "Exportar a TikZ")
+def elegir_destino_tikz(padre, guardar, confirmar):
+    dialogo = QFileDialog(padre, "Export to TikZ")
     dialogo.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
-    dialogo.setNameFilter("Archivo LaTeX (*.tex)")
+    dialogo.setNameFilter("LaTeX file (*.tex)")
     dialogo.setDefaultSuffix("tex")
     dialogo.selectFile("grafo.tex")
     aceptado = dialogo.exec()
@@ -213,9 +314,24 @@ def exportar_tikz(ventana, escena):
 
     ruta = rutas[0]
     try:
-        guardar_tikz(escena, ruta)
+        guardar(ruta)
     except OSError as error:
-        QMessageBox.critical(ventana, "Exportar a TikZ", f"No se pudo guardar el archivo.\n{error}")
+        QMessageBox.critical(padre, "Export to TikZ", f"Could not save the file.\n{error}")
         return
 
-    ventana.statusBar().showMessage(f"TikZ exportado en {ruta}", 5000)
+    confirmar(f"TikZ exported to {ruta}")
+
+
+def exportar_tikz(ventana, escena):
+    elegir_destino_tikz(
+        ventana,
+        lambda ruta: guardar_tikz(escena, ruta),
+        lambda mensaje: ventana.statusBar().showMessage(mensaje, 5000),
+    )
+
+
+def mostrar_tikz(ventana, escena, recorrido=None, reproductor=None):
+    from dialogo_latex import DialogoLatex
+    dialogo = DialogoLatex(ventana, escena, recorrido, reproductor)
+    dialogo.exec()
+    dialogo.deleteLater()

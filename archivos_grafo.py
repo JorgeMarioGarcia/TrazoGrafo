@@ -68,6 +68,7 @@ def capturar_propiedades(item):
     if isinstance(item, Nodo):
         return {
             "tipo": "nodo", "numero": item.numero,
+            **({"celda_diagrama": list(item.celda_diagrama)} if item.celda_diagrama is not None else {}),
             "posicion": coordenadas(item.pos()),
             "forma": item.forma, "tamano": item.tamano,
             "relleno": color_guardado(item.brush().color()),
@@ -252,7 +253,12 @@ def cargar_trazo(elemento, datos):
 def cargar_nodo(datos):
     nodo = Nodo(entero(datos["numero"], "node ID"))
     nodo.setPos(punto(datos["posicion"], "node position"))
-    nodo.forma = opcion(datos["forma"], ("circulo", "cuadrado", "rombo"), "shape")
+    if "celda_diagrama" in datos:
+        celda = datos["celda_diagrama"]
+        exigir(isinstance(celda, list) and len(celda)==2 and all(type(c) is int for c in celda),
+               "Invalid diagram cell.")
+        nodo.celda_diagrama = tuple(celda)
+    nodo.forma = opcion(datos["forma"], ("circulo", "cuadrado", "rombo", "formula"), "shape")
     nodo.tamano = entero(datos["tamano"], "size", TAMANO_MINIMO, TAMANO_MAXIMO)
     relleno = nodo.brush()
     relleno.setColor(color(datos["relleno"]))

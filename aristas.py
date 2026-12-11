@@ -1,7 +1,7 @@
 from math import atan2, cos, degrees, hypot, pi, sin, sqrt
 
 from PySide6.QtCore import QLineF, QPointF, QSignalBlocker, Qt
-from PySide6.QtGui import QColor, QPainterPath, QPen
+from PySide6.QtGui import QColor, QPainterPath, QPainterPathStroker, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGraphicsEllipseItem, QGraphicsItem,
     QGraphicsLineItem, QPushButton, QWidget,
@@ -9,11 +9,12 @@ from PySide6.QtWidgets import (
 
 from etiquetas import CamposEtiqueta, EtiquetaGrafo
 from historial import registrar_edicion
+from flechas_matematicas import FLECHAS, parametro_borde, recortar, trazos_flecha
 from trazos import CamposTrazo, Trazo, punta_flecha
 
 
 ANGULOS_LAZO = (-pi / 2, 0, pi / 2, pi, -pi / 4, pi / 4, 3 * pi / 4, -3 * pi / 4)
-FORMAS_PUNTA = (("Filled triangle", "triangulo"), ("Open tip", "abierta"), ("Diamond", "rombo"))
+FORMAS_PUNTA = (("Filled triangle", "triangulo"), ("Open tip", "abierta"), ("Diamond", "rombo")) + FLECHAS
 POSICION_TEXTO = ("etiqueta", "etiqueta_peso")
 
 
@@ -81,6 +82,7 @@ class EtiquetaArista(EtiquetaGrafo):
 class Arista(Trazo):
     def __init__(self, origen, destino, paralelas, invertida=False):
         super().__init__()
+        self.trazos_math = []
         self.origen = origen
         self.destino = destino
         self.paralelas = paralelas
@@ -207,6 +209,10 @@ class Arista(Trazo):
             camino = QPainterPath(origen + desplazamiento)
             camino.lineTo(destino + desplazamiento)
 
+        if not camino.isEmpty() and "formula" in (self.origen.forma, self.destino.forma):
+            inicio = parametro_borde(camino,self.origen,False) if self.origen.forma=="formula" else 0.
+            fin = parametro_borde(camino,self.destino,True) if self.destino.forma=="formula" else 1.
+            camino = recortar(camino,inicio,fin)
         self.setPath(camino)
         self.ubicar_etiqueta()
         self.actualizar_asas()
@@ -340,8 +346,48 @@ class Arista(Trazo):
         self.sentido = sentido
         self.actualizar_puntas()
 
+    def matematica(self):
+        return self.sentido != "ninguno" and self.forma_punta.startswith("math_")
+
+    def actualizar_puntas(self):
+        super().actualizar_puntas()
+        caminos = trazos_flecha(self) if self.matematica() else []
+        if self.trazos_math or caminos:
+            self.prepareGeometryChange()
+            self.trazos_math = caminos
+            self.update()
+
+    def boundingRect(self):
+        rect = super().boundingRect()
+        for camino in self.trazos_math:
+            margen = self.pen().widthF()
+            rect = rect.united(camino.controlPointRect().adjusted(-margen,-margen,margen,margen))
+        return rect
+
+    def shape(self):
+        zona = super().shape()
+        if self.trazos_math:
+            trazo = QPainterPathStroker()
+            trazo.setWidth(self.ancho_seleccion())
+            for camino in self.trazos_math:
+                zona = zona.united(trazo.createStroke(camino))
+        return zona
+
+    def paint(self, pintor, opcion, widget=None):
+        if not self.matematica():
+            return super().paint(pintor, opcion, widget)
+        pintor.setBrush(Qt.BrushStyle.NoBrush)
+        lapiz = self.pen()
+        if self.isSelected():
+            resalte = QPen(QColor("#93c5fd"), lapiz.widthF()+5)
+            pintor.setPen(resalte)
+            pintor.drawPath(self.path())
+        pintor.setPen(lapiz)
+        for camino in self.trazos_math:
+            pintor.drawPath(camino)
+
     def calcular_puntas(self):
-        if self.sentido == "ninguno" or self.path().isEmpty():
+        if self.sentido == "ninguno" or self.path().isEmpty() or self.matematica():
             return ()
         extremo_destino = 0 if self.invertida else 1
         if self.sentido == "ambos":
@@ -364,6 +410,9 @@ class Arista(Trazo):
     def punta_en_extremo(self, extremo):
         camino = self.path()
         nodo = self.destino if extremo else self.origen
+        if nodo.forma == "formula":
+            delta = self.tangente(extremo) * (1 if extremo else -1)
+            return self.crear_punta(camino.pointAtPercent(extremo), delta, camino.length()*.45)
         contorno = nodo.shape()
         avance = -1 if extremo else 1
 
@@ -503,6 +552,9 @@ class PanelAristas(QWidget):
         formulario.addRow("Position", self.texto_posicion)
         formulario.addRow("Offset", self.texto_separacion)
         formulario.addRow(self.texto_inclinado)
+        invertir = QPushButton("Switch label side")
+        invertir.clicked.connect(self.invertir_etiqueta)
+        formulario.addRow(invertir)
         formulario.addRow(self.restablecer_texto)
         self.texto_objetivo.activated.connect(self.mostrar_ubicacion_texto)
         self.texto_inclinado.toggled.connect(self.editar_ubicacion_texto)
@@ -541,6 +593,14 @@ class PanelAristas(QWidget):
         dirigida = self.arista.sentido != "ninguno"
         for campo in (self.forma_punta, self.escala_punta, self.flecha_media):
             campo.setEnabled(dirigida)
+
+    def invertir_etiqueta(self):
+        if self.arista:
+            clave = self.texto_objetivo.currentData()
+            t, distancia, giro = self.arista.ubicacion_texto(clave)
+            self.arista.cambiar_ubicacion_texto(clave,t,-distancia or -14,giro)
+            self.mostrar_ubicacion_texto()
+            registrar_edicion(self.arista, "Switch label side")
 
     def editar_puntas(self):
         arista = self.arista

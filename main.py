@@ -2,7 +2,7 @@ import sys
 from itertools import count
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QFile, QIODevice, QLineF, QObject, QPointF, QRectF, QSize, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QFile, QIODevice, QLineF, QObject, QPointF, QRectF, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (
     QActionGroup, QColor, QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QShortcut,
     QUndoGroup,
@@ -10,6 +10,8 @@ from PySide6.QtGui import (
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
+    QDialogButtonBox,
     QDockWidget,
     QFileDialog,
     QGraphicsItem,
@@ -20,7 +22,9 @@ from PySide6.QtWidgets import (
     QMdiSubWindow,
     QMessageBox,
     QScrollArea,
+    QSplashScreen,
     QStackedWidget,
+    QVBoxLayout,
     QStyle,
 )
 from shiboken6 import isValid
@@ -38,6 +42,8 @@ from formas import (
     Poligono, Rectangulo, barrido_arco, camino_arco, camino_poligonal, simplificar_puntos,
 )
 from historial import HistorialGrafo
+from diagramas import PLANTILLAS, objeto, flecha, plantilla, extender
+from editor_formula import EditorFormula, editar_formula
 from idioma import Preferencias, tr
 from recuperacion import Recuperacion
 from herramientas import Herramientas
@@ -66,6 +72,8 @@ class EscenaGrafo(QGraphicsScene):
     instrucciones = {
         "seleccionar": "Drag over an empty area to select items. Double-click to create a node.",
         "nodo": "Click on an empty area to create a node.",
+        "formula": "Click the canvas to insert a formula.",
+        "morfismo": "Drag from the source object to the target object.",
         "arista": "Click two nodes to connect them, or click one node twice to create a loop.",
         "texto": "Click where you want to place the text.",
         "linea": "Click to place the start of the line.",
@@ -82,6 +90,7 @@ class EscenaGrafo(QGraphicsScene):
     def __init__(self, parent=None):
         super().__init__(QRectF(-800, -500, 1600, 1000), parent)
         self.siguiente_numero = 1
+        self.guia_flecha = None
         self.modo = "seleccionar"
         self.origen = None
         self.inicio_linea = None
@@ -101,6 +110,9 @@ class EscenaGrafo(QGraphicsScene):
             seleccionar_grupos(self)
 
     def cambiar_modo(self, modo):
+        if self.guia_flecha is not None:
+            self.removeItem(self.guia_flecha)
+            self.guia_flecha = None
         self.modo = modo
         self.origen = None
         self.inicio_linea = None
@@ -274,7 +286,7 @@ class EscenaGrafo(QGraphicsScene):
 
     @Slot()
     def cancelar_figura(self):
-        if self.borrador_forma is not None:
+        if self.borrador_forma is not None or self.guia_flecha is not None:
             self.cambiar_modo("seleccionar")
 
     def pegar_elementos(self, elementos, desplazamiento):
@@ -356,7 +368,18 @@ class EscenaGrafo(QGraphicsScene):
             return
 
         posicion = evento.scenePos()
-        if self.modo == "nodo":
+        if self.modo == "morfismo":
+            self.origen = self.nodo_en(posicion)
+            if self.origen is not None:
+                self.guia_flecha = self.addLine(QLineF(self.origen.pos(),posicion),
+                                               QPen(QColor("#2563eb"),1.5,Qt.PenStyle.DashLine))
+        elif self.modo == "formula":
+            dialogo = EditorFormula(self.views()[0].window(), "")
+            if dialogo.exec() and dialogo.formula:
+                objeto(self, ajustar_a_cuadricula(posicion), dialogo.formula)
+                self.historial.registrar("Insert formula")
+            dialogo.deleteLater()
+        elif self.modo == "nodo":
             if self.lugar_para_nodo(posicion):
                 self.agregar_nodo(posicion)
         elif self.modo == "arista":
@@ -446,6 +469,10 @@ class EscenaGrafo(QGraphicsScene):
         self.historial.registrar(descripcion)
 
     def mouseMoveEvent(self, evento):
+        if self.guia_flecha is not None:
+            self.guia_flecha.setLine(QLineF(self.origen.pos(), evento.scenePos()))
+            evento.accept()
+            return
         if self.modo == "seleccionar" and self.mouseGrabberItem() is not None:
             self.edicion_arrastrada = True
         if self.arrastre_seleccion is not None:
@@ -487,6 +514,15 @@ class EscenaGrafo(QGraphicsScene):
         evento.accept()
 
     def mouseReleaseEvent(self, evento):
+        if self.modo == "morfismo" and evento.button() == Qt.MouseButton.LeftButton:
+            destino = self.nodo_en(evento.scenePos())
+            origen = self.origen
+            self.cambiar_modo("morfismo")
+            if origen is not None and destino is not None:
+                flecha(self, origen, destino)
+                self.historial.registrar("Add math arrow")
+            evento.accept()
+            return
         if evento.button() == Qt.MouseButton.LeftButton:
             self.arrastre_seleccion = None
         if self.borrador_forma is None or evento.button() != Qt.MouseButton.LeftButton:
@@ -531,6 +567,17 @@ class EscenaGrafo(QGraphicsScene):
             evento.accept()
             return
 
+        if evento.button() == Qt.MouseButton.LeftButton:
+            items = self.items(posicion)
+            item = items[0] if items else None
+            if isinstance(item, QGraphicsSimpleTextItem):
+                item = item.parentItem()
+            if isinstance(item, (Nodo, Arista)):
+                self.clearSelection()
+                item.setSelected(True)
+                editar_formula(item,self.views()[0].window())
+                evento.accept()
+                return
         super().mouseDoubleClickEvent(evento)
 
 
@@ -597,6 +644,8 @@ def icono_herramienta(modo, color):
         pintor.setBrush(color)
         pintor.drawEllipse(QPointF(4, 17), 2.2, 2.2)
         pintor.drawEllipse(QPointF(18, 5), 2.2, 2.2)
+    elif modo == "formula":
+        pintor.drawText(3,17,"ƒ")
     elif modo == "texto":
         pintor.drawLine(QPointF(4, 5), QPointF(18, 5))
         pintor.drawLine(QPointF(11, 5), QPointF(11, 18))
@@ -624,7 +673,7 @@ def icono_herramienta(modo, color):
         pintor.drawPath(camino_poligonal(puntos, modo == "poligono_cerrado"))
     else:
         pintor.drawLine(QPointF(4, 17), QPointF(18, 5))
-        if modo == "flecha":
+        if modo in ("flecha","morfismo"):
             pintor.drawLine(QPointF(18, 5), QPointF(11, 6))
             pintor.drawLine(QPointF(18, 5), QPointF(17, 12))
 
@@ -680,6 +729,10 @@ class EditorGrafos(QObject):
         edicion.addActions([self.deshacer, self.rehacer])
         edicion.addSeparator()
         dibujo = barra_menu.addMenu("&Draw")
+        diagramas = barra_menu.addMenu("Diagrams")
+        modelos = diagramas.addMenu("New from template")
+        for nombre in PLANTILLAS:
+            modelos.addAction(nombre, lambda marcado=False, n=nombre: self.nuevo_diagrama(n))
         grafo = barra_menu.addMenu("&Graph")
         vista = barra_menu.addMenu("&View")
         self.menu_ventana = barra_menu.addMenu("&Window")
@@ -739,6 +792,7 @@ class EditorGrafos(QObject):
         color = self.ventana.palette().windowText().color()
         herramientas = (
             (edicion, (("Select", "seleccionar"), ("Node", "nodo"), ("Edge", "arista"))),
+            (diagramas, (("Formula", "formula"), ("Math arrow", "morfismo"))),
             (dibujo, (
                 ("Text", "texto"), ("Line", "linea"), ("Arrow", "flecha"),
                 ("Freehand Shape", "forma"),
@@ -813,11 +867,23 @@ class EditorGrafos(QObject):
         self.menu_ventana.aboutToShow.connect(self.listar_ventanas)
         vista.addAction(self.panel_grafo.toggleViewAction())
         self.herramientas = Herramientas(self, archivo, guardar, cerrar, edicion, grafo, vista)
-        self.acciones_documento = (
+        def agregar_dimension(fila):
+            extender(self.escena, fila)
+            self.escena.views()[0].encuadrar()
+
+        fila = diagramas.addAction("Add diagram row", lambda: agregar_dimension(True))
+        columna = diagramas.addAction("Add diagram column", lambda: agregar_dimension(False))
+        self.acciones_documento = (fila, columna,
             guardar, guardar_como, exportar, copiar_tikz, ver_tikz, cerrar, cascada, mosaico, *self.modos.values()
         )
 
         self.preferencias = Preferencias(self, vista)
+
+    def nuevo_diagrama(self, nombre):
+        vista = self.crear_vista()
+        plantilla(vista.scene(),nombre)
+        self.mostrar_documento(vista,tr(nombre))
+        vista.encuadrar()
 
     def actualizar_iconos(self, color):
         for modo, accion in self.modos.items():
@@ -825,18 +891,34 @@ class EditorGrafos(QObject):
 
     @Slot()
     def mostrar_acerca_de(self):
-        QMessageBox.about(
-            self.ventana,
-            f"About {NOMBRE_APLICACION}",
-            f"<h2>{NOMBRE_APLICACION}</h2>"
-            f"<p>Version {VERSION_APLICACION}</p>"
-            "<p>Visual editor for graphs and directed graphs with TikZ export.</p>"
-            "<p><b>Author</b> &mdash; Jorge Mario Garc\u00eda Usuga<br>"
-            "<b>Contact</b> &mdash; <a href='mailto:jmgarcia@uniquindio.edu.co'>"
+        dialogo = QDialog(self.ventana)
+        dialogo.setWindowTitle(tr("About TrazoGrafo"))
+        layout = QVBoxLayout(dialogo)
+        layout.setContentsMargins(20, 20, 20, 16)
+        layout.setSpacing(14)
+        logo = QLabel()
+        logo.setAccessibleName(NOMBRE_APLICACION)
+        logo.setPixmap(banner_logo(440))
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(logo)
+        enlace = "#93c5fd" if dialogo.palette().window().color().lightness() < 128 else "#164aa1"
+        datos = QLabel(
+            f"<b>{tr('Version')} {VERSION_APLICACION}</b>"
+            f"<p>{tr('Visual editor for graphs and directed graphs with TikZ export.')}</p>"
+            f"<p><b>{tr('Author')}</b> · Jorge Mario García Usuga<br>"
+            f"<b>{tr('Contact')}</b> · <a style='color:{enlace}' href='mailto:jmgarcia@uniquindio.edu.co'>"
             "jmgarcia@uniquindio.edu.co</a></p>"
-            "<p><b>Development assistance</b> &mdash; ChatGPT (OpenAI)<br>"
-            "<b>Open-source license</b> &mdash; MIT</p>",
+            f"<p><b>{tr('Development assistance')}</b> · ChatGPT (OpenAI)<br>"
+            f"<b>{tr('Open-source license')}</b> · MIT</p>"
         )
+        datos.setWordWrap(True)
+        datos.setOpenExternalLinks(True)
+        layout.addWidget(datos)
+        botones = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        botones.rejected.connect(dialogo.reject)
+        layout.addWidget(botones)
+        dialogo.exec()
+        dialogo.deleteLater()
 
     @Slot()
     def nuevo_grafo(self):
@@ -1161,15 +1243,42 @@ def crear_ventana():
     return ventana
 
 
+def banner_logo(ancho):
+    original = QPixmap(str(Path(__file__).parent / "recursos" / "trazografo.png"))
+    pantalla = QApplication.primaryScreen()
+    ancho = min(ancho, pantalla.availableGeometry().width() - 64)
+    escala = pantalla.devicePixelRatio()
+    margen = 12
+    alto = round((ancho - 2*margen) * original.height() / original.width()) + 2*margen
+    banner = QPixmap(round(ancho * escala), round(alto * escala))
+    banner.setDevicePixelRatio(escala)
+    banner.fill(Qt.GlobalColor.white)
+    with QPainter(banner) as pintor:
+        pintor.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        pintor.drawPixmap(QRectF(margen, margen, ancho - 2*margen, alto - 2*margen),
+                          original, QRectF(original.rect()))
+    return banner
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(NOMBRE_APLICACION)
     app.setApplicationVersion(VERSION_APLICACION)
+    bienvenida = QSplashScreen(banner_logo(560))
+    bienvenida.setAccessibleName(NOMBRE_APLICACION)
+    bienvenida.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+    bienvenida.show()
+    app.processEvents()
     ventana = crear_ventana()
-    ventana.show()
-    ventana.editor.recuperacion.recuperar()
-    if not ventana.editor.area.subWindowList():
-        ventana.editor.nuevo_grafo()
+
+    def abrir_editor():
+        ventana.show()
+        bienvenida.finish(ventana)
+        ventana.editor.recuperacion.recuperar()
+        if not ventana.editor.area.subWindowList():
+            ventana.editor.nuevo_grafo()
+
+    QTimer.singleShot(1100, abrir_editor)
     return app.exec()
 
 

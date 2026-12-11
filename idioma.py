@@ -8,7 +8,32 @@ from PySide6.QtWidgets import (
 )
 
 
-ES = dict(linea.split("|", 1) for linea in """Graph theory laboratory|Laboratorio de teoría de grafos
+ES = dict(linea.split("|", 1) for linea in """Diagrams|Diagramas
+New from template|Nuevo desde plantilla
+Commutative square|Cuadrado conmutativo
+Commutative triangle|Triángulo conmutativo
+Short exact sequence|Sucesión exacta corta
+Formula|Fórmula
+Math arrow|Flecha matemática
+Add diagram row|Añadir fila al diagrama
+Add diagram column|Añadir columna al diagrama
+Insert formula|Insertar fórmula
+Edit formula|Editar fórmula
+Formula editor|Editor de fórmulas
+Switch label side|Cambiar etiqueta de lado
+Subscript|Subíndice
+Superscript|Superíndice
+Fraction|Fracción
+Numerator|Numerador
+Denominator|Denominador
+→  Simple|→  Simple
+⇒  Double|⇒  Doble
+↪  Inclusion|↪  Inclusión
+↠  Surjection|↠  Sobreyectiva
+Click the canvas to insert a formula.|Haz clic en el lienzo para insertar una fórmula.
+Drag from the source object to the target object.|Arrastra desde el objeto de origen hasta el objeto de destino.
+Preview unavailable for this expression.|Vista previa no disponible para esta expresión.
+Graph theory laboratory|Laboratorio de teoría de grafos
 Analyze|Analizar
 Computing…|Calculando…
 Analysis cancelled.|Análisis cancelado.
@@ -163,6 +188,12 @@ Open Graph|Abrir grafo
 Close Graph|Cerrar grafo
 Quit|Salir
 About TrazoGrafo|Acerca de TrazoGrafo
+Version|Versión
+Author|Autor
+Contact|Contacto
+Development assistance|Asistencia en el desarrollo
+Open-source license|Licencia de código abierto
+Visual editor for graphs and directed graphs with TikZ export.|Editor visual de grafos dirigidos y no dirigidos con exportación a TikZ.
 Import TrazoGrafo TikZ|Importar TikZ de TrazoGrafo
 Import GraphML|Importar GraphML
 Import Edge List (CSV or Excel)|Importar lista de aristas (CSV o Excel)

@@ -11,11 +11,6 @@ TrazoGrafo is a visual editor for undirected and directed graphs. It runs on Lin
 - Work with several documents in one window and save projects as `.grafo` files.
 - Export figures to `.tex` or copy the TikZ code to the clipboard.
 
-<img width="1938" height="1053" alt="trazografo" src="https://github.com/user-attachments/assets/77d2ca0d-8d3f-442f-97dc-25ebd0fca60b" />
-
-
-
-
 ## Installation on Linux
 
 Run these commands from the project folder with Python 3.10 or later. If you are upgrading from a previous version, run the dependency installation command again.
@@ -39,6 +34,12 @@ Every 30 seconds, TrazoGrafo writes changed documents to separate recovery files
 - **Graph → Reduce crossings** tries a planar embedding or improving position swaps for up to 500 edges. It reports crossings between straight segments joining vertex centers. Curves, loops and parallel copies are excluded from the count as separate paths. The heuristic can leave crossings in place.
 - **Graph → Renumber vertices** assigns consecutive positive IDs in previous ID order. Choose a starting number. Custom labels stay intact unless you select **Replace custom labels**. Renumbering and layout changes each take one undo step.
 - **Graph → Matrix editor** loads the active adjacency matrix for graphs of up to 250 vertices, or starts a blank matrix. Rows indicate sources, columns indicate targets and entries count edges. Empty cells are zero. Undirected entries mirror automatically and loops count twice on the diagonal. Directed loops count once. The result opens in a separate document with consecutive IDs and unit weights. Mixed graphs are represented as directed adjacency counts. The limit is 5,000 edges.
+
+## Commutative diagrams
+
+Choose **Diagrams → New from template** for a commutative square, triangle or short exact sequence. In **Select** mode, double-click an object or arrow to edit its formula with a live preview, symbol buttons, subscripts, superscripts and fractions. Existing graph labels also have a **Formula editor** button in the properties panel.
+
+Use **Diagrams → Formula** to place a borderless object. With **Math arrow**, drag from the source to the target, including diagonally. In edge properties, choose a simple, double, inclusion or surjection arrow. Drag an arrow label or choose **Switch label side**. **Add diagram row** and **Add diagram column** extend the template, including after individual objects have been repositioned. Use the existing Save and TikZ export commands for editable projects and LaTeX figures.
 
 ## Drawing and editing
 

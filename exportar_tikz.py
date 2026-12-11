@@ -141,6 +141,8 @@ def dibujar_trazo(trazo, colores):
     if camino.isEmpty():
         return []
     opciones = ", ".join(opciones_contorno(trazo.pen(), colores))
+    if isinstance(trazo, Arista) and trazo.matematica():
+        return [rf"  \path[{opciones}] {trazado_tikz(p)};" for p in trazo.trazos_math if not p.isEmpty()]
     comandos = [rf"  \path[{opciones}] {trazado_tikz(camino)};"]
     if trazo.puntas:
         color = nombre_color(trazo.pen().color(), colores)
@@ -245,7 +247,8 @@ def generar_tikz(escena, recorrido=None, editable=True):
     for elemento in escena.items(Qt.SortOrder.AscendingOrder):
         if isinstance(elemento, Nodo):
             comandos.append(f"  % Node {elemento.numero}")
-            comandos.append(dibujar_nodo(elemento, colores))
+            if elemento.forma != "formula":
+                comandos.append(dibujar_nodo(elemento, colores))
         elif isinstance(elemento, Arista):
             origen, destino = elemento.origen.numero, elemento.destino.numero
             referencia = f"Loop at node {origen}" if elemento.es_lazo else f"Edge {origen}--{destino}"

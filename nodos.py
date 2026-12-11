@@ -26,6 +26,7 @@ class Nodo(QGraphicsPathItem):
         self.numero = numero
         self.aristas = []
         self.forma = "circulo"
+        self.celda_diagrama = None
         self.tamano = 40
         self._ajuste_individual = True
 
@@ -45,13 +46,18 @@ class Nodo(QGraphicsPathItem):
         self.etiqueta.cambiar(texto, formato)
         centro = self.etiqueta.boundingRect().center()
         self.etiqueta.setPos(-centro.x(), -centro.y())
+        if self.forma == "formula":
+            self.actualizar_forma()
 
     def actualizar_forma(self):
         mitad = self.tamano / 2
         marco = QRectF(-mitad, -mitad, self.tamano, self.tamano)
         contorno = QPainterPath()
 
-        if self.forma == "cuadrado":
+        if self.forma == "formula":
+            rect = self.etiqueta.mapRectToParent(self.etiqueta.boundingRect()).adjusted(-6,-4,6,4)
+            contorno.addRect(rect)
+        elif self.forma == "cuadrado":
             contorno.addRect(marco)
         elif self.forma == "rombo":
             contorno.moveTo(0, -mitad)
@@ -64,6 +70,14 @@ class Nodo(QGraphicsPathItem):
 
         self.setPath(contorno)
         self.actualizar_aristas()
+
+    def paint(self, pintor, opcion, widget=None):
+        if self.forma != "formula":
+            return super().paint(pintor, opcion, widget)
+        if self.isSelected():
+            pintor.setPen(QPen(QColor("#4581c3"), 1, Qt.PenStyle.DashLine))
+            pintor.setBrush(Qt.BrushStyle.NoBrush)
+            pintor.drawPath(self.path())
 
     def actualizar_aristas(self):
         for arista in self.aristas:
@@ -103,6 +117,7 @@ class PanelNodos(QWidget):
         self.campos_etiqueta = CamposEtiqueta(formulario)
         self.forma = QComboBox()
         self.forma.addItem("Circular", "circulo")
+        self.forma.addItem("Formula", "formula")
         self.forma.addItem("Square", "cuadrado")
         self.forma.addItem("Diamond", "rombo")
 

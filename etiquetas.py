@@ -2,7 +2,7 @@ from functools import lru_cache
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFontInfo, QImage, QPainterPath
-from PySide6.QtWidgets import QComboBox, QGraphicsSimpleTextItem, QLabel, QLineEdit
+from PySide6.QtWidgets import QComboBox, QGraphicsSimpleTextItem, QLabel, QLineEdit, QPushButton
 
 from historial import registrar_edicion
 
@@ -116,6 +116,9 @@ class CamposEtiqueta:
 
         formulario.addRow("Label", self.entrada)
         formulario.addRow("Format", self.formato)
+        boton = QPushButton("Formula editor…")
+        boton.clicked.connect(self.abrir_editor)
+        formulario.addRow(boton)
         formulario.addRow(self.aviso)
         self.aviso.hide()
 
@@ -134,6 +137,12 @@ class CamposEtiqueta:
         self.entrada.setText(etiqueta.text())
         self.formato.setCurrentIndex(self.formato.findData(etiqueta.formato))
         self.actualizar_aviso()
+
+    def abrir_editor(self):
+        from editor_formula import editar_formula
+        if self.elemento:
+            editar_formula(self.elemento, self.entrada.window())
+            self.mostrar(self.elemento)
 
     def terminar_edicion(self):
         self.fusion_texto = object()

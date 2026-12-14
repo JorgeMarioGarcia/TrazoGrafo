@@ -22,6 +22,7 @@ class VistaGrafo(QGraphicsView):
         self.setRubberBandSelectionMode(Qt.ItemSelectionMode.ContainsItemShape)
         self.habilitar_recuadro(True)
         self.inicio_paneo = None
+        self.transformador = None
         self.resaltados = ()
         self.recorrido = None
         self.resultado = None
@@ -65,6 +66,9 @@ class VistaGrafo(QGraphicsView):
             super().wheelEvent(evento)
 
     def mousePressEvent(self, evento):
+        if self.transformador and self.transformador.pulsar(evento):
+            evento.accept()
+            return
         if evento.button() == Qt.MouseButton.MiddleButton:
             self.inicio_paneo = evento.position().toPoint()
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -73,6 +77,10 @@ class VistaGrafo(QGraphicsView):
             super().mousePressEvent(evento)
 
     def mouseMoveEvent(self, evento):
+        if self.transformador and self.transformador.arrastre:
+            self.transformador.mover(evento)
+            evento.accept()
+            return
         if self.inicio_paneo is not None:
             posicion = evento.position().toPoint()
             delta = posicion - self.inicio_paneo
@@ -84,6 +92,10 @@ class VistaGrafo(QGraphicsView):
             super().mouseMoveEvent(evento)
 
     def mouseReleaseEvent(self, evento):
+        if self.transformador and self.transformador.arrastre and evento.button() == Qt.MouseButton.LeftButton:
+            self.transformador.terminar()
+            evento.accept()
+            return
         if evento.button() == Qt.MouseButton.MiddleButton and self.inicio_paneo is not None:
             self.inicio_paneo = None
             self.viewport().unsetCursor()
@@ -109,6 +121,11 @@ class VistaGrafo(QGraphicsView):
 
     def drawForeground(self, pintor, zona):
         super().drawForeground(pintor, zona)
+        if self.transformador:
+            self.transformador.pintar(pintor)
+        guias = getattr(self.scene(), "guias", None)
+        if guias and guias.trazos:
+            guias.pintar(pintor)
         if self.recorrido is not None:
             pintar_recorrido(pintor, self, *self.recorrido)
             return

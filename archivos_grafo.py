@@ -3,7 +3,7 @@ from math import isfinite
 from pathlib import Path
 
 from PySide6.QtCore import QIODevice, QPointF, QSaveFile, Qt, Signal
-from PySide6.QtGui import QColor, QFontInfo
+from PySide6.QtGui import QColor, QFontInfo, QTransform
 from PySide6.QtWidgets import QMdiSubWindow, QMessageBox
 
 from adornos import LineaLibre, TextoLibre
@@ -46,6 +46,9 @@ def trazo_guardado(elemento):
 def capturar_elemento(item):
     registro = capturar_propiedades(item)
     if registro is not None:
+        matriz = item.transform()
+        if not matriz.isIdentity() and not isinstance(item, Arista):
+            registro["transformacion"] = [matriz.m11(), matriz.m12(), matriz.m21(), matriz.m22()]
         if grupo(item):
             registro["grupo"] = grupo(item)
         if item.data(CLAVE_BLOQUEADO):
@@ -56,6 +59,18 @@ def capturar_elemento(item):
 
 
 def aplicar_organizacion(item, registro):
+    if "transformacion" in registro:
+        datos = registro["transformacion"]
+        exigir(isinstance(datos, list) and len(datos) == 4 and not isinstance(item, (Arista, LineaLibre)),
+               "Invalid transformation.")
+        matriz = QTransform(*(real(v, "transformation") for v in datos), 0, 0)
+        exigir(matriz.isInvertible(), "Invalid transformation.")
+        item.setTransform(matriz)
+        if isinstance(item, TextoLibre):
+            centro = item.boundingRect().center()
+            item.setPos(item.pos() + centro - matriz.map(centro))
+        if isinstance(item, Nodo):
+            item.actualizar_aristas()
     if "grupo" in registro:
         item.setData(CLAVE_GRUPO, entero(registro["grupo"], "group"))
     if "capa" in registro:

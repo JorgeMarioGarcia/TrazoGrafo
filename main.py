@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDockWidget,
     QFileDialog,
-    QGraphicsItem,
     QGraphicsScene,
     QGraphicsSimpleTextItem,
     QLabel,
@@ -44,21 +43,31 @@ from formas import (
 from historial import HistorialGrafo
 from diagramas import PLANTILLAS, objeto, flecha, plantilla, extender
 from editor_formula import EditorFormula, editar_formula
+from guias import Guias
+from transformar import PanelTransformar, marco as marco_unidad
 from idioma import Preferencias, tr
 from recuperacion import Recuperacion
 from herramientas import Herramientas
 from panel_grafo import PanelGrafo
 from nodos import Nodo, PanelNodos
-from organizacion import seleccionar_grupos, siguiente_grupo
+from organizacion import CLAVE_BLOQUEADO, grupo, seleccionar_grupos, siguiente_grupo
 
 
 NOMBRE_APLICACION = "TrazoGrafo"
-VERSION_APLICACION = "0.15.0"
+VERSION_APLICACION = "0.17.0"
 ADORNOS = (LineaLibre, TextoLibre, FiguraEditable)
 TIPOS_COPIABLES = (Nodo, *ADORNOS)
 MODOS_FIGURA_ARRASTRADA = ("circulo", "elipse", "rectangulo")
 MODOS_POLIGONO = ("poligono_abierto", "poligono_cerrado")
 INSTRUCCION_POLIGONO = "Click to place each vertex. Press Enter or double-click to finish."
+
+
+def unidades_alineables(seleccion):
+    unidades = {}
+    for item in seleccion:
+        if isinstance(item, TIPOS_COPIABLES) and not item.data(CLAVE_BLOQUEADO):
+            unidades.setdefault(grupo(item) or item, []).append(item)
+    return list(unidades.values())
 
 
 class EscenaGrafo(QGraphicsScene):
@@ -70,14 +79,13 @@ class EscenaGrafo(QGraphicsScene):
     elegir_fin_arco = "Click the end of the arc. Use Pie sector in Shape Properties to close it."
 
     instrucciones = {
-        "seleccionar": "Drag over an empty area to select items. Double-click to create a node.",
+        "seleccionar": "Drag over an empty area to select items. Double-click to create a node. Hold Alt to drag freely.",
         "nodo": "Click on an empty area to create a node.",
         "formula": "Click the canvas to insert a formula.",
         "morfismo": "Drag from the source object to the target object.",
         "arista": "Click two nodes to connect them, or click one node twice to create a loop.",
         "texto": "Click where you want to place the text.",
-        "linea": "Click to place the start of the line.",
-        "flecha": "Click to place the start of the arrow.",
+        "linea": "Click to start a line. Select it afterward to add an arrowhead in Properties.",
         "forma": "Drag to draw. Finish near the start to close the shape.",
         "circulo": "Drag to draw a circle.",
         "elipse": "Drag between opposite corners of the ellipse's bounding box.",
@@ -97,6 +105,8 @@ class EscenaGrafo(QGraphicsScene):
         self.borrador_forma = None
         self.vertices_borrador = []
         self.inicio_arco_borrador = None
+        self.guias = None
+        self.opcion_guias = None
         self.arrastre_seleccion = None
         self.edicion_arrastrada = False
         self.aristas_por_par = {}
@@ -116,7 +126,7 @@ class EscenaGrafo(QGraphicsScene):
         self.modo = modo
         self.origen = None
         self.inicio_linea = None
-        self.arrastre_seleccion = None
+        self.terminar_arrastre()
         self.edicion_arrastrada = False
         self.vertices_borrador.clear()
         self.inicio_arco_borrador = None
@@ -185,7 +195,7 @@ class EscenaGrafo(QGraphicsScene):
             self.inicio_linea = posicion
             self.mensaje.emit(self.elegir_fin_linea)
         elif (posicion - self.inicio_linea).manhattanLength() >= 2:
-            self.addItem(LineaLibre(self.inicio_linea, posicion, self.modo == "flecha"))
+            self.addItem(LineaLibre(self.inicio_linea, posicion, flecha=False))
             self.inicio_linea = None
             self.mensaje.emit(self.instrucciones[self.modo])
             self.historial.registrar("Add stroke")
@@ -286,6 +296,10 @@ class EscenaGrafo(QGraphicsScene):
 
     @Slot()
     def cancelar_figura(self):
+        for vista in self.views():
+            if vista.transformador and vista.transformador.arrastre:
+                vista.transformador.cancelar()
+                return
         if self.borrador_forma is not None or self.guia_flecha is not None:
             self.cambiar_modo("seleccionar")
 
@@ -360,7 +374,7 @@ class EscenaGrafo(QGraphicsScene):
         self.edicion_arrastrada = False
         if self.modo == "seleccionar":
             if evento.modifiers() & Qt.KeyboardModifier.ShiftModifier:
-                self.arrastre_seleccion = None
+                self.terminar_arrastre()
                 evento.ignore()
             else:
                 super().mousePressEvent(evento)
@@ -397,76 +411,106 @@ class EscenaGrafo(QGraphicsScene):
 
         evento.accept()
 
-    def preparar_arrastre_seleccion(self, evento):
+    def terminar_arrastre(self):
         self.arrastre_seleccion = None
+        if self.guias is not None:
+            self.guias = None
+            for vista in self.views():
+                vista.viewport().update()
+
+    def preparar_arrastre_seleccion(self, evento):
+        self.terminar_arrastre()
         pulsado = self.mouseGrabberItem()
         seleccion = self.selectedItems()
         if (
-            len(seleccion) < 2
-            or pulsado not in seleccion
+            pulsado not in seleccion or not isinstance(pulsado, TIPOS_COPIABLES)
             or evento.modifiers() & Qt.KeyboardModifier.ControlModifier
+            or getattr(pulsado, "extremo_arrastrado", None) is not None
+            or getattr(pulsado, "punto_arrastrado", None) is not None
         ):
             return
 
-        movibles = [
-            (item, item.pos())
-            for item in seleccion
-            if item.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsMovable
-        ]
-        if movibles:
-            hay_nodos = any(isinstance(item, Nodo) for item, _ in movibles)
-            self.arrastre_seleccion = (evento.scenePos(), movibles, hay_nodos)
+        items = [item for unidad in unidades_alineables(seleccion) for item in unidad]
+        if not items:
+            return
+        movibles = [(item, item.pos()) for item in items]
+        hay_nodos = any(isinstance(item, Nodo) for item in items)
+        self.arrastre_seleccion = (evento.scenePos(), movibles, hay_nodos)
+        if self.opcion_guias is None or self.opcion_guias.isChecked():
+            fijos = [item for item in self.items() if not item.isSelected()]
+            referencias = [marco_unidad(u) for u in unidades_alineables(fijos)]
+            self.guias = Guias(marco_unidad(items), referencias)
 
-    def mover_seleccion(self, posicion):
+    def mover_seleccion(self, posicion, libre=False):
         inicio, movibles, hay_nodos = self.arrastre_seleccion
-        desplazamiento = posicion - inicio
-        if hay_nodos:
-            # Ajusta el desplazamiento compartido para conservar la geometria del grupo.
-            desplazamiento = ajustar_a_cuadricula(desplazamiento)
+        self.ultimo_cursor = posicion
+        delta = posicion - inicio
+        desplazamiento = delta
+        if hay_nodos and not libre:
+            if len(movibles) == 1:
+                origen = movibles[0][1]
+                desplazamiento = ajustar_a_cuadricula(origen + delta) - origen
+            else:
+                desplazamiento = ajustar_a_cuadricula(delta)
+        if self.guias is not None:
+            vistas = self.views()
+            escala = vistas[0].transform().m11() if vistas else 1
+            if libre:
+                self.guias.trazos.clear()
+            else:
+                desplazamiento = self.guias.ajustar(delta, desplazamiento, escala)
+            for vista in vistas:
+                vista.viewport().update()
         for item, origen in movibles:
             if isinstance(item, Nodo):
                 item.mover_con_grupo(origen + desplazamiento)
             else:
                 item.setPos(origen + desplazamiento)
 
-    def ordenar_nodos(self, eje, distribuir):
+    def ordenar_objetos(self, eje, distribuir):
         if self.modo != "seleccionar":
             return
-        nodos = [item for item in self.selectedItems() if isinstance(item, Nodo)]
-        minimo = 3 if distribuir else 2
-        if len(nodos) < minimo:
+        unidades = unidades_alineables(self.selectedItems())
+        if len(unidades) < (3 if distribuir else 2):
             return
 
         coordenada = QPointF.x if eje == "x" else QPointF.y
-        otra_coordenada = QPointF.y if eje == "x" else QPointF.x
-        nodos.sort(key=lambda nodo: (coordenada(nodo.pos()), otra_coordenada(nodo.pos()), nodo.numero))
-        inicial = coordenada(nodos[0].pos())
-        final = coordenada(nodos[-1].pos())
+        transversal = QPointF.y if eje == "x" else QPointF.x
+        orden = [(marco_unidad(items).center(), items) for items in unidades]
+        orden.sort(key=lambda par: (coordenada(par[0]), transversal(par[0])))
+        inicial = coordenada(orden[0][0])
+        final = coordenada(orden[-1][0])
         if inicial == final:
             return
 
-        if distribuir:
-            intervalos = len(nodos) - 1
-            cambios = [
-                (nodo, inicial + (final - inicial) * (indice / intervalos))
-                for indice, nodo in enumerate(nodos[1:-1], 1)
-            ]
-        else:
-            centro = inicial / 2 + final / 2
-            cambios = [(nodo, centro) for nodo in nodos]
+        for indice, (centro, items) in enumerate(orden):
+            if distribuir and indice in (0, len(orden) - 1):
+                continue
+            fraccion = indice / (len(orden) - 1) if distribuir else 0.5
+            delta = inicial + (final - inicial) * fraccion - coordenada(centro)
+            desplazamiento = QPointF(delta, 0) if eje == "x" else QPointF(0, delta)
+            for item in items:
+                destino = item.pos() + desplazamiento
+                if isinstance(item, Nodo):
+                    item.mover_con_grupo(destino)
+                else:
+                    item.setPos(destino)
 
-        for nodo, valor in cambios:
-            posicion = nodo.pos()
-            if eje == "x":
-                posicion.setX(valor)
-            else:
-                posicion.setY(valor)
-            if posicion != nodo.pos():
-                # Las posiciones de esta operacion pueden quedar entre cruces de la cuadricula.
-                nodo.mover_con_grupo(posicion)
+        self.historial.registrar("Distribute items" if distribuir else "Align items")
 
-        descripcion = "Distribute nodes" if distribuir else "Align nodes"
-        self.historial.registrar(descripcion)
+    def keyPressEvent(self, evento):
+        if evento.key() == Qt.Key.Key_Alt and self.arrastre_seleccion and self.edicion_arrastrada:
+            self.mover_seleccion(self.ultimo_cursor, libre=True)
+            evento.accept()
+            return
+        super().keyPressEvent(evento)
+
+    def keyReleaseEvent(self, evento):
+        if evento.key() == Qt.Key.Key_Alt and self.arrastre_seleccion and self.edicion_arrastrada:
+            self.mover_seleccion(self.ultimo_cursor)
+            evento.accept()
+            return
+        super().keyReleaseEvent(evento)
 
     def mouseMoveEvent(self, evento):
         if self.guia_flecha is not None:
@@ -476,7 +520,7 @@ class EscenaGrafo(QGraphicsScene):
         if self.modo == "seleccionar" and self.mouseGrabberItem() is not None:
             self.edicion_arrastrada = True
         if self.arrastre_seleccion is not None:
-            self.mover_seleccion(evento.scenePos())
+            self.mover_seleccion(evento.scenePos(), bool(evento.modifiers() & Qt.KeyboardModifier.AltModifier))
             evento.accept()
             return
 
@@ -524,7 +568,7 @@ class EscenaGrafo(QGraphicsScene):
             evento.accept()
             return
         if evento.button() == Qt.MouseButton.LeftButton:
-            self.arrastre_seleccion = None
+            self.terminar_arrastre()
         if self.borrador_forma is None or evento.button() != Qt.MouseButton.LeftButton:
             super().mouseReleaseEvent(evento)
             if evento.button() == Qt.MouseButton.LeftButton and self.edicion_arrastrada:
@@ -591,6 +635,8 @@ class PanelPropiedades(QDockWidget):
         self.aviso = QLabel("Select an item in the drawing.")
         self.aviso.setContentsMargins(12, 12, 12, 0)
         self.aviso.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.transformacion = PanelTransformar()
+        self.paginas.addWidget(self.transformacion)
         self.panel_nodos = PanelNodos()
         self.panel_aristas = PanelAristas()
         self.desplazamiento_aristas = QScrollArea()
@@ -637,6 +683,13 @@ def icono_herramienta(modo, color):
         pintor.setPen(Qt.PenStyle.NoPen)
         puntos = [(4, 3), (4, 18), (8, 14), (12, 20), (14, 18), (10, 12), (17, 12)]
         pintor.drawPolygon(QPolygonF([QPointF(x, y) for x, y in puntos]))
+    elif modo == "transformar":
+        pintor.drawRect(QRectF(4, 7, 14, 11))
+        pintor.drawLine(QPointF(11, 7), QPointF(11, 4))
+        pintor.drawEllipse(QPointF(11, 3), 1.7, 1.7)
+        for x in (4, 18):
+            for y in (7, 18):
+                pintor.drawRect(QRectF(x-1.5, y-1.5, 3, 3))
     elif modo == "nodo":
         pintor.drawEllipse(QPointF(11, 11), 6.5, 6.5)
     elif modo == "arista":
@@ -673,7 +726,7 @@ def icono_herramienta(modo, color):
         pintor.drawPath(camino_poligonal(puntos, modo == "poligono_cerrado"))
     else:
         pintor.drawLine(QPointF(4, 17), QPointF(18, 5))
-        if modo in ("flecha","morfismo"):
+        if modo == "morfismo":
             pintor.drawLine(QPointF(18, 5), QPointF(11, 6))
             pintor.drawLine(QPointF(18, 5), QPointF(17, 12))
 
@@ -709,6 +762,7 @@ class EditorGrafos(QObject):
         self.barra.setIconSize(QSize(22, 22))
         self.barra.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.crear_menus()
+        self.historiales.indexChanged.connect(self.actualizar_transformacion)
         self.recuperacion = Recuperacion(self)
 
         self.area.subWindowActivated.connect(self.activar_grafo)
@@ -787,6 +841,11 @@ class EditorGrafos(QObject):
         self.barra.widgetForAction(copiar_tikz).setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.barra.addSeparator()
 
+        self.transformar = edicion.addAction(icono_herramienta("transformar", self.ventana.palette().windowText().color()), "Transform")
+        self.transformar.setCheckable(True)
+        self.transformar.setShortcut("Ctrl+T")
+        self.transformar.toggled.connect(self.activar_transformacion)
+        self.barra.addAction(self.transformar)
         self.modos = {}
         grupo = QActionGroup(self.barra)
         color = self.ventana.palette().windowText().color()
@@ -794,7 +853,7 @@ class EditorGrafos(QObject):
             (edicion, (("Select", "seleccionar"), ("Node", "nodo"), ("Edge", "arista"))),
             (diagramas, (("Formula", "formula"), ("Math arrow", "morfismo"))),
             (dibujo, (
-                ("Text", "texto"), ("Line", "linea"), ("Arrow", "flecha"),
+                ("Text", "texto"), ("Line or arrow", "linea"),
                 ("Freehand Shape", "forma"),
                 ("Circle", "circulo"), ("Ellipse", "elipse"), ("Rectangle", "rectangulo"),
                 ("Arc", "arco"),
@@ -826,7 +885,7 @@ class EditorGrafos(QObject):
         self.pegar.triggered.connect(self.pegar_actual)
 
         ordenar = edicion.addMenu("Align and Distribute")
-        self.acciones_ordenar_nodos = []
+        self.acciones_ordenar_objetos = []
         for nombre, eje, distribuir in (
             ("Align in a Row", "y", False),
             ("Align in a Column", "x", False),
@@ -835,9 +894,9 @@ class EditorGrafos(QObject):
         ):
             accion = ordenar.addAction(nombre)
             accion.triggered.connect(
-                lambda marcado=False, eje=eje, distribuir=distribuir: self.ordenar_nodos(eje, distribuir)
+                lambda marcado=False, eje=eje, distribuir=distribuir: self.ordenar_objetos(eje, distribuir)
             )
-            self.acciones_ordenar_nodos.append((accion, 3 if distribuir else 2))
+            self.acciones_ordenar_objetos.append((accion, 3 if distribuir else 2))
 
         self.agrandar_nodos = edicion.addAction("Enlarge Nodes")
         self.reducir_nodos = edicion.addAction("Shrink Nodes")
@@ -873,7 +932,7 @@ class EditorGrafos(QObject):
 
         fila = diagramas.addAction("Add diagram row", lambda: agregar_dimension(True))
         columna = diagramas.addAction("Add diagram column", lambda: agregar_dimension(False))
-        self.acciones_documento = (fila, columna,
+        self.acciones_documento = (fila, columna, self.transformar,
             guardar, guardar_como, exportar, copiar_tikz, ver_tikz, cerrar, cascada, mosaico, *self.modos.values()
         )
 
@@ -886,6 +945,7 @@ class EditorGrafos(QObject):
         vista.encuadrar()
 
     def actualizar_iconos(self, color):
+        self.transformar.setIcon(icono_herramienta("transformar", color))
         for modo, accion in self.modos.items():
             accion.setIcon(icono_herramienta(modo, color))
 
@@ -931,6 +991,7 @@ class EditorGrafos(QObject):
         vista.setRenderHint(QPainter.RenderHint.Antialiasing)
         vista.setResizeAnchor(VistaGrafo.ViewportAnchor.AnchorViewCenter)
         escena = EscenaGrafo(vista)
+        escena.opcion_guias = self.preferencias.guias
         self.historiales.addStack(escena.historial)
         vista.setScene(escena)
         escena.historial.indexChanged.connect(vista.limpiar_resaltado)
@@ -1106,13 +1167,36 @@ class EditorGrafos(QObject):
         cantidad_nodos = sum(isinstance(item, Nodo) for item in seleccion)
         self.agrandar_nodos.setEnabled(cantidad_nodos > 0)
         self.reducir_nodos.setEnabled(cantidad_nodos > 0)
-        for accion, minimo in self.acciones_ordenar_nodos:
-            accion.setEnabled(cantidad_nodos >= minimo)
+        cantidad = len(unidades_alineables(seleccion))
+        for accion, minimo in self.acciones_ordenar_objetos:
+            accion.setEnabled(cantidad >= minimo)
         self.copiar.setEnabled(any(isinstance(item, TIPOS_COPIABLES) for item in seleccion))
         self.pegar.setEnabled(escena is not None and bool(self.elementos_copiados))
         self.borrar.setEnabled(bool(seleccion))
         self.panel.mostrar_elemento(seleccion[0] if len(seleccion) == 1 else None)
         self.herramientas.actualizar(escena, seleccion)
+        self.actualizar_transformacion()
+
+    def activar_transformacion(self, activo):
+        if activo and self.escena and self.escena.modo != "seleccionar":
+            self.escena.cambiar_modo("seleccionar")
+        self.actualizar_seleccion()
+        if activo:
+            self.estado.showMessage(tr("Select objects and drag the blue handles to transform them."))
+
+    def actualizar_transformacion(self):
+        if not isValid(self.panel) or not isValid(self.transformar):
+            return
+        escena = self.escena
+        panel = self.panel.transformacion
+        if not self.transformar.isChecked() or not escena or not isValid(escena) or escena.modo != "seleccionar":
+            panel.vincular(None, [])
+            return
+        items = [i for unidad in unidades_alineables(escena.selectedItems()) for i in unidad]
+        panel.vincular(escena.views()[0] if items and escena.views() else None, items)
+        if items:
+            self.panel.setWindowTitle(tr("Transform"))
+            self.panel.paginas.setCurrentWidget(panel)
 
     @Slot(str)
     def mostrar_mensaje(self, texto):
@@ -1122,11 +1206,12 @@ class EditorGrafos(QObject):
 
     def cambiar_modo(self, accion):
         if self.escena is not None:
+            self.transformar.setChecked(False)
             self.escena.cambiar_modo(accion.data())
 
-    def ordenar_nodos(self, eje, distribuir):
+    def ordenar_objetos(self, eje, distribuir):
         if self.escena is not None:
-            self.escena.ordenar_nodos(eje, distribuir)
+            self.escena.ordenar_objetos(eje, distribuir)
 
     def cambiar_tamano_seleccion(self, incremento):
         if self.escena is None or self.escena.modo != "seleccionar":

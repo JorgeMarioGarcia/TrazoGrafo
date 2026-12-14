@@ -44,6 +44,9 @@ class Trazo(QGraphicsPathItem):
         self.puntas = ()
         super().__init__()
 
+    def mostrar_controles(self):
+        return self.isSelected() and not any(getattr(v, "transformador", None) for v in self.scene().views())
+
     def calcular_puntas(self):
         return ()
 

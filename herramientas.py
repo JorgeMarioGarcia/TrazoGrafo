@@ -179,6 +179,8 @@ class Herramientas:
         identificador = siguiente_grupo(self.escena)
         for item in elegidos:
             item.setData(CLAVE_GRUPO, identificador)
+        self.escena.actualizar_grupos()
+        self.editor.actualizar_seleccion()
         self.escena.historial.registrar("Group items")
         self.mensaje(f"Grouped {len(elegidos)} items.")
 

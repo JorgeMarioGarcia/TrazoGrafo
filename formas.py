@@ -75,14 +75,14 @@ class FiguraEditable(Trazo):
         if self.tiene_relleno:
             pintor.fillPath(self.path(), self.brush())
         super().paint(pintor, opcion, widget)
-        if self.isSelected():
+        if self.mostrar_controles():
             pintor.setPen(QPen(QColor("#c2410c"), 1))
             pintor.setBrush(QColor("#fdba74"))
             for punto in self.puntos_edicion():
                 pintor.drawRect(QRectF(punto.x() - 3.5, punto.y() - 3.5, 7, 7))
 
     def mousePressEvent(self, evento):
-        if self.isSelected() and evento.button() == Qt.MouseButton.LeftButton:
+        if self.mostrar_controles() and evento.button() == Qt.MouseButton.LeftButton:
             distancia, indice = min(
                 (QLineF(evento.pos(), punto).length(), indice)
                 for indice, punto in enumerate(self.puntos_edicion())

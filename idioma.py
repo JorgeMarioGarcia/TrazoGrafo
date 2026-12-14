@@ -177,6 +177,17 @@ Directions, loops and duplicate edges are removed on copies.|Las copias se crean
 &Draw|&Dibujar
 &Graph|&Grafo
 &View|&Ver
+Smart guides|Guías inteligentes
+Transform|Transformar
+Center X|Centro X
+Center Y|Centro Y
+Angle|Ángulo
+Rotate by|Girar
+Apply|Aplicar
+Flip horizontally|Reflejar horizontalmente
+Flip vertically|Reflejar verticalmente
+Select objects and drag the blue handles to transform them.|Selecciona objetos y arrastra los controles azules para transformarlos.
+Drag a corner to resize or the round handle to rotate. Hold Shift for proportions or 15° steps.|Arrastra una esquina para cambiar el tamaño o el círculo para girar. Mantén Mayús para conservar las proporciones o girar en pasos de 15°.
 &Window|Ve&ntana
 &Help|A&yuda
 New|Nuevo
@@ -230,6 +241,7 @@ Apply Style to Selection|Aplicar estilo a la selección
 Delete Style|Eliminar estilo
 Text|Texto
 Line|Línea
+Line or arrow|Línea o flecha
 Arrow|Flecha
 Freehand Shape|Forma a mano alzada
 Circle|Círculo
@@ -419,12 +431,11 @@ Adjacency|Adyacencia
 Incidence|Incidencia
 LaTeX Matrices|Matrices LaTeX
 Copy LaTeX|Copiar LaTeX
-Drag over an empty area to select items. Double-click to create a node.|Arrastra sobre un área vacía para seleccionar. Haz doble clic para crear un nodo.
+Drag over an empty area to select items. Double-click to create a node. Hold Alt to drag freely.|Arrastra sobre un área vacía para seleccionar. Haz doble clic para crear un nodo. Mantén Alt para mover libremente.
 Click on an empty area to create a node.|Haz clic en un área vacía para crear un nodo.
 Click two nodes to connect them, or click one node twice to create a loop.|Haz clic en dos nodos para conectarlos o dos veces en el mismo para crear un lazo.
 Click where you want to place the text.|Haz clic donde quieras colocar el texto.
-Click to place the start of the line.|Haz clic para iniciar la línea.
-Click to place the start of the arrow.|Haz clic para iniciar la flecha.
+Click to start a line. Select it afterward to add an arrowhead in Properties.|Haz clic para iniciar la línea. Luego selecciónala y activa «Flecha al final» en las propiedades.
 Drag to draw. Finish near the start to close the shape.|Arrastra para dibujar. Termina cerca del inicio para cerrar la figura.
 Drag to draw a circle.|Arrastra para dibujar un círculo.
 Drag between opposite corners of the ellipse's bounding box.|Arrastra entre esquinas opuestas del marco de la elipse.
@@ -466,6 +477,10 @@ class Preferencias(QObject):
         self.editor = editor
         self.ajustes = QSettings("TrazoGrafo", "TrazoGrafo")
         self.paleta = QApplication.palette()
+        self.guias = menu.addAction("Smart guides")
+        self.guias.setCheckable(True)
+        self.guias.setChecked(self.ajustes.value("guias", True, type=bool))
+        self.guias.toggled.connect(lambda activo: self.ajustes.setValue("guias", activo))
         self.tema = menu.addAction("Dark theme")
         self.tema.setCheckable(True)
         self.tema.setChecked(self.ajustes.value("oscuro", False, type=bool))

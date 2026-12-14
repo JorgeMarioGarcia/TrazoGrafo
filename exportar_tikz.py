@@ -76,7 +76,9 @@ def dibujar_nodo(nodo, colores):
     x, y = centro.x(), centro.y()
     radio = nodo.tamano / 2
 
-    if nodo.forma == "cuadrado":
+    if not nodo.transform().isIdentity():
+        geometria = trazado_tikz(nodo.mapToScene(nodo.path())) + " -- cycle"
+    elif nodo.forma == "cuadrado":
         geometria = (
             f"{coordenada(x - radio, y - radio)} rectangle "
             f"{coordenada(x + radio, y + radio)}"
@@ -133,6 +135,11 @@ def dibujar_etiqueta(etiqueta, colores):
     fuente = rf"\sffamily\fontsize{{{puntos(tamano)}}}{{{puntos(1.2 * tamano)}}}\selectfont"
     color = nombre_color(etiqueta.brush().color(), colores)
     rotacion = f", rotate={numero(-etiqueta.rotation())}" if etiqueta.rotation() else ""
+    matriz = etiqueta.sceneTransform()
+    if not etiqueta.transform().isIdentity() or isinstance(etiqueta.parentItem(), Nodo) and not etiqueta.parentItem().transform().isIdentity():
+        # TikZ tiene el eje vertical invertido respecto al lienzo.
+        valores = (matriz.m11(), -matriz.m12(), -matriz.m21(), matriz.m22())
+        rotacion = ", cm={" + ",".join(f"{v:.8f}" for v in valores) + ",(0,0)}"
     return rf"  \node[inner sep=0pt, text={color}, font={{{fuente}}}{rotacion}] at {posicion} {{{texto}}};"
 
 
@@ -168,7 +175,11 @@ def dibujar_forma(forma, colores):
         opciones.extend((f"fill={nombre_color(relleno, colores)}", "even odd rule"))
         if relleno.alpha() < 255:
             opciones.append(f"fill opacity={numero(relleno.alphaF())}")
-    if isinstance(forma, Elipse):
+    if not forma.transform().isIdentity():
+        trazado = trazado_tikz(forma.mapToScene(forma.path()))
+        if forma.cerrada:
+            trazado += " -- cycle"
+    elif isinstance(forma, Elipse):
         centro = forma.scenePos()
         posicion = coordenada(centro.x(), centro.y())
         if forma.circular:

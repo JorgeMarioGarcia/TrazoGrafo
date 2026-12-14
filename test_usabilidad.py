@@ -9,6 +9,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPointF
 from PySide6.QtWidgets import QApplication, QMessageBox, QTableWidgetItem
 
+from adornos import LineaLibre, TextoLibre
+from formas import Elipse, Rectangulo
 from archivos_grafo import capturar_grafo, leer_grafo
 from dialogo_operaciones import DialogoOperaciones
 from distribucion import fuerzas, reducir_cruces, renumerar
@@ -35,6 +37,69 @@ class Usabilidad(unittest.TestCase):
     def tearDown(self):
         self.ventana.hide()
         self.ventana.deleteLater()
+
+    def test_alinear_y_distribuir_objetos(self):
+        linea = LineaLibre(QPointF(10, 10), QPointF(50, 10), True)
+        texto = TextoLibre(QPointF(50, 20))
+        circulo = Elipse(15, 15, True)
+        circulo.setPos(70, 60)
+        rectangulo = Rectangulo(80, 30)
+        rectangulo.setPos(150, 81)
+        for item in (linea, texto, circulo, rectangulo):
+            self.escena.addItem(item)
+            item.setSelected(True)
+        self.escena.historial.registrar("Draw")
+        antes = capturar_grafo(self.escena)
+        fila, columna, horizontal, vertical = [
+            accion for accion, _ in self.editor.acciones_ordenar_objetos
+        ]
+        self.assertTrue(horizontal.isEnabled())
+        self.assertFalse(self.editor.agrandar_nodos.isEnabled())
+        horizontal.trigger()
+        self.assertEqual(texto.sceneBoundingRect().center().x(), 70)
+        self.assertEqual(circulo.pos().x(), 110)
+        self.escena.historial.undo()
+        self.assertEqual(capturar_grafo(self.escena), antes)
+        for item in self.escena.items():
+            if isinstance(item, (LineaLibre, TextoLibre, Elipse, Rectangulo)):
+                item.setSelected(True)
+        vertical.trigger()
+        alturas = sorted(item.sceneBoundingRect().center().y() for item in self.escena.selectedItems())
+        for indice, altura in enumerate(alturas):
+            self.assertAlmostEqual(altura, 10 + indice * 71 / 3)
+        fila.trigger()
+        for item in self.escena.selectedItems():
+            self.assertAlmostEqual(item.sceneBoundingRect().center().y(), 45.5)
+        nodo = Red(self.escena).nodos[1]
+        nodo.setSelected(True)
+        columna.trigger()
+        self.assertEqual(nodo.pos().x(), 75)
+        for item in self.escena.selectedItems():
+            self.assertAlmostEqual(item.sceneBoundingRect().center().x(), 75)
+
+    def test_linea_flecha_y_grupo(self):
+        self.assertNotIn("flecha", self.editor.modos)
+        self.editor.modos["linea"].trigger()
+        self.escena.marcar_linea(QPointF(0, 10))
+        self.escena.marcar_linea(QPointF(0, 50))
+        self.editor.modos["seleccionar"].trigger()
+        linea = next(i for i in self.escena.items() if isinstance(i, LineaLibre))
+        linea.setSelected(True)
+        self.assertFalse(linea.flecha)
+        self.editor.panel.panel_linea.flecha.click()
+        self.assertTrue(linea.flecha)
+        nodo = Red(self.escena).nodos[1]
+        nodo.setSelected(True)
+        fila = self.editor.acciones_ordenar_objetos[0][0]
+        self.assertTrue(fila.isEnabled())
+        self.editor.herramientas.agrupar()
+        self.assertFalse(fila.isEnabled())
+        otro = Red(self.escena).nodos[2]
+        otro.setSelected(True)
+        fila.trigger()
+        self.assertEqual(linea.pos() - nodo.pos(), QPointF(0, 10))
+        self.assertEqual(otro.pos().y(), 57.5)
+        self.assertEqual(nodo.pos().y(), 42.5)
 
     def test_recuperar(self):
         with TemporaryDirectory() as tmp:

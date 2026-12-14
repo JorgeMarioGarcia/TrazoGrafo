@@ -19,25 +19,25 @@ class TextoLibre(EtiquetaGrafo):
         self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
         self.setZValue(1)
         self.cambiar("Text", "texto")
-        self.setPos(centro - self.boundingRect().center())
+        self.setPos(centro - self.transform().map(self.boundingRect().center()))
 
     @property
     def etiqueta(self):
         return self
 
     def cambiar_etiqueta(self, texto, formato=None):
-        centro = self.pos() + self.boundingRect().center()
+        centro = self.mapToScene(self.boundingRect().center())
         self.cambiar(texto, formato)
-        self.setPos(centro - self.boundingRect().center())
+        self.setPos(centro - self.transform().map(self.boundingRect().center()))
 
     def cambiar_fuente(self, puntos):
-        centro = self.pos() + self.boundingRect().center()
+        centro = self.mapToScene(self.boundingRect().center())
         fuente = self.font()
         fuente.setPointSize(puntos)
         self.prepareGeometryChange()
         self.setFont(fuente)
         self.actualizar_vista()
-        self.setPos(centro - self.boundingRect().center())
+        self.setPos(centro - self.transform().map(self.boundingRect().center()))
 
     def cambiar_color(self, color):
         self.setBrush(QBrush(color))
@@ -95,14 +95,14 @@ class LineaLibre(Trazo):
 
     def paint(self, pintor, opcion, widget=None):
         super().paint(pintor, opcion, widget)
-        if self.isSelected():
+        if self.mostrar_controles():
             pintor.setPen(QPen(QColor("#1d4ed8"), 1))
             pintor.setBrush(QColor("#dbeafe"))
             for punto in (self.linea.p1(), self.linea.p2()):
                 pintor.drawEllipse(punto, 3.5, 3.5)
 
     def mousePressEvent(self, evento):
-        if self.isSelected() and evento.button() == Qt.MouseButton.LeftButton:
+        if self.mostrar_controles() and evento.button() == Qt.MouseButton.LeftButton:
             for indice, punto in enumerate((self.linea.p1(), self.linea.p2())):
                 delta = evento.pos() - punto
                 if hypot(delta.x(), delta.y()) <= 7:

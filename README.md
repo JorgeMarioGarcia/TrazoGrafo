@@ -3,17 +3,13 @@
 TrazoGrafo is a visual editor for undirected and directed graphs. It runs on Linux and is written in Python with PySide6.
 
 - Create nodes and customize their shape, style, and labels.
-- Snap node centers to the canvas grid when creating or dragging them. Align nodes in rows or columns and space them evenly.
+- Snap node centers to the canvas grid when creating or dragging them. Align nodes, text and shapes in rows or columns and space them evenly.
 - Draw straight or curved edges, parallel edges, and loops. Edit arrowheads, line styles, weights, and labels.
 - Add text, lines, arrows, freehand shapes, circles, ellipses, rectangles, polygons, circular arcs, and pie sectors.
 - Copy and paste nodes and drawing items with their properties.
 - Undo and redo changes separately in each document.
 - Work with several documents in one window and save projects as `.grafo` files.
 - Export figures to `.tex` or copy the TikZ code to the clipboard.
-
-
-<img width="1938" height="1053" alt="trazografo" src="https://github.com/user-attachments/assets/e101d90f-662e-45f1-bd6d-6a2710c53b63" />
-[prueba.pdf](https://github.com/user-attachments/files/36231947/prueba.pdf)
 
 ## Installation on Linux
 
@@ -69,7 +65,15 @@ Use **Edit → Undo** (Ctrl+Z) and **Edit → Redo** (Ctrl+Shift+Z or Ctrl+Y). E
 
 In **Select** mode, drag from an empty part of the canvas to select items that fit entirely inside the selection box. Hold Shift to start the box over an item. Drag any selected item to move the selection, or press Delete to remove it.
 
-With two or more nodes selected, use **Edit → Align and Distribute** to align their centers in a row or column. The alignment coordinate is the midpoint between the two extreme nodes along the selected axis. With three or more nodes, you can also keep the extremes fixed and space the intermediate nodes evenly. Each operation can be undone in one step.
+**Transform (0.17)** — Select objects and press **Ctrl+T** or choose **Edit → Transform**. Drag a blue corner to resize around the opposite corner. Drag the round handle to rotate around the center. Hold **Shift** to preserve proportions or rotate in 15° steps. Press **Esc** during a drag to cancel it. Press **Ctrl+T** again for the usual property panels and vertex handles.
+
+Enter center coordinates, width, height and angle in the side panel and click **Apply**. Positive angles rotate clockwise. A single line uses width for its length. A multiple selection uses a shared frame and a relative rotation. The flip buttons reflect across the center of the selection. Connected edges follow their nodes. Shape properties describe the original geometry, while Transform shows the resulting dimensions.
+
+**Smart guides (0.16)** are enabled by default under **View**. Drag an object or a selection near another object's center or boundary to snap along either axis. Magenta lines show alignment. Blue labels show gaps between neighboring boundaries in canvas units (one base grid step is 20). Green labels mark equal gaps when you move between two objects or extend a row or column. Hold **Alt** while dragging to bypass both guides and grid snapping. The guides disappear on release and stay out of saved files and exports.
+
+Use **Line or arrow** to draw a segment with two clicks. Select it and toggle **Arrowhead at end** in its properties to switch between a line and an arrow.
+
+Select two or more nodes, formulas, text items, lines or shapes in any combination. **Edit → Align and Distribute** aligns their centers in a row or column halfway between the two extremes. With three or more items, distribution keeps the extremes fixed and spaces the centers evenly. Each group moves as one item. Undo reverses the entire operation in one step.
 
 Set **Node Properties → Size** to a value between 8 and 400. To resize several nodes at once, select them and choose **Edit → Enlarge Nodes** or **Edit → Shrink Nodes**. You can also use the + and - keys on the canvas.
 
